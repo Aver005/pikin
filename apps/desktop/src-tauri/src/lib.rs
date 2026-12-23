@@ -2,10 +2,12 @@ mod board;
 mod commands;
 mod desktop_pin;
 mod engine;
+mod explorer;
 mod file_name;
 mod identity;
 mod incoming;
 mod json_file;
+mod ledger;
 mod pairing;
 mod pictures;
 mod secret;
@@ -33,11 +35,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             // Программа уже работает: второй запуск только просит её показать окно.
-            let place = args.iter().any(|arg| arg == "--place");
-            let shown = if place {
+            let shown = if args.iter().any(|arg| arg == "--place") {
                 windows_ui::open_picker(app)
             } else {
-                windows_ui::open_pair(app)
+                windows_ui::open_settings(app)
             };
             if let Err(error) = shown {
                 eprintln!("окно не открылось: {error}");
@@ -53,6 +54,13 @@ pub fn run() {
             commands::invite,
             commands::place_board,
             commands::cancel_picker,
+            commands::settings_view,
+            commands::choose_folder,
+            commands::gather_files,
+            commands::set_keep_days,
+            commands::set_autostart,
+            commands::forget_phone,
+            commands::pair_phone,
         ])
         .register_asynchronous_uri_scheme_protocol("thumb", |context, request, responder| {
             let app = context.app_handle().clone();
@@ -146,6 +154,16 @@ async fn tidy(app: AppHandle) {
         }
         if let Ok(cache) = app.path().app_cache_dir() {
             thumbs::sweep(&cache.join("thumbs"), &engine.board);
+        }
+        let folder = engine.clone();
+        // Корзина Windows бывает медленной, поэтому не в общем потоке.
+        let swept =
+            async_runtime::spawn_blocking(move || match folder.settings.read(|s| s.keep_days) {
+                Some(days) => folder.ledger.sweep(days, explorer::trash),
+                None => Ok(()),
+            });
+        if let Ok(Err(error)) = swept.await {
+            eprintln!("уборка папки: {error}");
         }
         tokio::time::sleep(SWEEP_EVERY).await;
     }

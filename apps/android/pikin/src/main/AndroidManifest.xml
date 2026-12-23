@@ -17,6 +17,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|keyboard|keyboardHidden"
             android:exported="true"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize"
             android:theme="@style/Pikin">
             <!-- Код можно снять и обычной камерой, если она открывает такие ссылки. -->
             <intent-filter>

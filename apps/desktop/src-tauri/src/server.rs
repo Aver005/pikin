@@ -129,7 +129,7 @@ async fn progress(
     State(core): State<Arc<Engine>>,
     Path(id): Path<String>,
 ) -> Result<Json<Progress>, ApiError> {
-    let received = core.incoming.received(&id)?;
+    let received = core.incoming().received(&id)?;
     Ok(Json(Progress {
         received,
         done: core.board.is_done(&id),
@@ -156,8 +156,8 @@ async fn receive(
             done: true,
         }));
     }
-    match core
-        .incoming
+    let incoming = core.incoming();
+    match incoming
         .append(&id, &meta, offset, body.into_data_stream())
         .await?
     {
@@ -165,8 +165,9 @@ async fn receive(
             received,
             done: false,
         })),
-        Received::Whole(path) => {
-            core.arrived(&id, &meta, path).map_err(ReceiveError::Disk)?;
+        Received::Whole { path, ours } => {
+            core.arrived(&id, &meta, path, ours)
+                .map_err(ReceiveError::Disk)?;
             Ok(Json(Progress {
                 received: meta.size,
                 done: true,

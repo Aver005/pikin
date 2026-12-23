@@ -5,4 +5,6 @@
     <string name="favorites_long">Открыть избранное</string>
     <string name="scan">Подключить комп</string>
     <string name="scan_long">Подключить комп</string>
+    <string name="text">Текст</string>
+    <string name="text_long">Написать на комп</string>
 </resources>

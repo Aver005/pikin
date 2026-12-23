@@ -5,6 +5,7 @@ use std::{
     io::{self, Read},
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
+    sync::{Arc, RwLock},
 };
 
 use tauri::Url;
@@ -14,6 +15,7 @@ use crate::{
     identity::Identity,
     incoming::{FileMeta, Incoming},
     json_file::JsonFile,
+    ledger::Ledger,
     pairing::Pairing,
     secret,
     settings::{Phone, Settings},
@@ -32,7 +34,8 @@ pub struct Engine {
     pub settings: JsonFile<Settings>,
     pub board: Board,
     pub identity: Identity,
-    pub incoming: Incoming,
+    pub ledger: Ledger,
+    incoming: RwLock<Arc<Incoming>>,
     pub pairing: Pairing,
     emit: Box<dyn Fn(Event) + Send + Sync>,
 }
@@ -47,14 +50,59 @@ impl Engine {
         let settings = JsonFile::open(data.join("settings.json"), || {
             Settings::fresh(host, pictures.join("Pikin"))
         })?;
+        let (folder, home) = (settings.get().folder, pictures.join("Pikin"));
+        // Диск с папкой отключили — принимаем в обычную, а не отказываемся работать.
+        let incoming = Incoming::open(folder.clone()).or_else(|error| {
+            eprintln!("{} недоступна: {error}", folder.display());
+            Incoming::open(home.clone())
+        })?;
         Ok(Self {
-            incoming: Incoming::open(settings.get().folder)?,
+            ledger: Ledger::open(data.join("ledger.json"), Some(&home))?,
+            incoming: RwLock::new(Arc::new(incoming)),
             board: Board::open(data.join("board.json"))?,
             identity: Identity::open(data)?,
             pairing: Pairing::default(),
             settings,
             emit: Box::new(emit),
         })
+    }
+
+    pub fn incoming(&self) -> Arc<Incoming> {
+        self.incoming.read().unwrap().clone()
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.incoming().folder().into()
+    }
+
+    /// Новая папка для присланного. Начатые передачи спокойно закончатся в прежней.
+    pub fn change_folder(&self, chosen: PathBuf) -> io::Result<()> {
+        // Выбрали диск целиком: сыпать файлы прямо в корень никто не хотел.
+        let folder = if chosen.parent().is_none() {
+            chosen.join("Pikin")
+        } else {
+            chosen
+        };
+        let incoming = Incoming::open(folder.clone())?;
+        self.settings.update(|settings| settings.folder = folder)?;
+        *self.incoming.write().unwrap() = Arc::new(incoming);
+        Ok(())
+    }
+
+    /// Переносит принятое из прежних папок в нынешнюю.
+    pub fn gather(&self) -> io::Result<()> {
+        let incoming = self.incoming();
+        for (from, _) in self.ledger.outside(incoming.folder()) {
+            let to = incoming.adopt(&from)?;
+            self.ledger.moved(&from, &to)?;
+            self.board.moved(&from, &to)?;
+        }
+        Ok(())
+    }
+
+    pub fn forget_phone(&self, id: &str) -> io::Result<()> {
+        self.settings
+            .update(|settings| settings.phones.retain(|phone| phone.id != id))
     }
 
     /// Ссылка для QR: где искать комп, какому сертификату верить и одноразовый код.
@@ -98,7 +146,8 @@ impl Engine {
             .read(|settings| settings.phones.iter().any(|phone| phone.token_hash == hash))
     }
 
-    pub fn arrived(&self, id: &str, meta: &FileMeta, path: PathBuf) -> io::Result<()> {
+    pub fn arrived(&self, id: &str, meta: &FileMeta, path: PathBuf, ours: bool) -> io::Result<()> {
+        self.ledger.add(&path, ours)?;
         let name = path
             .file_name()
             .unwrap_or_default()
@@ -177,4 +226,56 @@ pub fn addresses(port: u16) -> Vec<String> {
     });
     found.dedup();
     found.into_iter().map(|ip| format!("{ip}:{port}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn moving_the_folder_takes_received_files_along() {
+        let dir = tempfile::tempdir().unwrap();
+        let engine =
+            Engine::open(&dir.path().join("data"), dir.path(), "Комп".into(), |_| {}).unwrap();
+        let old = engine.folder();
+        let photo = old.join("a.jpg");
+        std::fs::write(&photo, "фото").unwrap();
+        std::fs::write(old.join("чужое.txt"), "моё").unwrap();
+        let meta = FileMeta {
+            name: "a.jpg".into(),
+            size: 8,
+            taken_at: None,
+            batch_size: 2,
+            note: false,
+        };
+        engine
+            .arrived("transfer-1", &meta, photo.clone(), true)
+            .unwrap();
+
+        let new = dir.path().join("Новая");
+        engine.change_folder(new.clone()).unwrap();
+        assert_eq!(engine.settings.get().folder, new);
+        assert_eq!(engine.ledger.outside(&new).len(), 1);
+        engine.gather().unwrap();
+
+        assert!(new.join("a.jpg").exists() && !photo.exists());
+        assert!(old.join("чужое.txt").exists());
+        assert_eq!(engine.board.items()[0].path, new.join("a.jpg"));
+        assert!(engine.ledger.outside(&new).is_empty());
+    }
+
+    #[test]
+    fn missing_disk_does_not_stop_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let open = || Engine::open(&data, dir.path(), "Комп".into(), |_| {}).unwrap();
+        // Файл на месте папки мешает так же, как отключённый диск.
+        let blocked = dir.path().join("занято");
+        std::fs::write(&blocked, "").unwrap();
+        open()
+            .settings
+            .update(|settings| settings.folder = blocked.join("Pikin"))
+            .unwrap();
+        assert_eq!(open().folder(), dir.path().join("Pikin"));
+    }
 }

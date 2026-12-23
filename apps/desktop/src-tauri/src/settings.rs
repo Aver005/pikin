@@ -15,6 +15,9 @@ pub struct Settings {
     pub folder: PathBuf,
     pub board: Option<BoardRect>,
     pub phones: Vec<Phone>,
+    /// Сколько дней хранить присланное. `None` — всегда.
+    #[serde(default)]
+    pub keep_days: Option<u32>,
 }
 
 /// Место доски в физических пикселях: логические на двух мониторах с разным масштабом врут.
@@ -44,6 +47,7 @@ impl Settings {
             folder,
             board: None,
             phones: Vec::new(),
+            keep_days: None,
         }
     }
 }

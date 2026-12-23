@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Окна только слушают события, остальное делают свои команды",
-  "windows": ["board", "pair", "picker-*"],
+  "windows": ["board", "pair", "settings", "picker-*"],
   "permissions": ["core:event:default"]
 }

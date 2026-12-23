@@ -2,16 +2,14 @@ use std::sync::Arc;
 
 use tauri::{
     AppHandle, Manager,
-    menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
 };
-use tauri_plugin_autostart::ManagerExt;
 
 use crate::{commands, engine::Engine, windows_ui};
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
-    let autostart = app.autolaunch().is_enabled().unwrap_or(false);
     let menu = Menu::with_items(
         app,
         &[
@@ -19,14 +17,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &item("place", "Выбрать место доски")?,
             &item("folder", "Открыть папку")?,
             &PredefinedMenuItem::separator(app)?,
-            &CheckMenuItem::with_id(
-                app,
-                "autostart",
-                "Запускать вместе с Windows",
-                true,
-                autostart,
-                None::<&str>,
-            )?,
+            &item("settings", "Настройки")?,
             &item("quit", "Выйти")?,
         ],
     )?;
@@ -52,20 +43,10 @@ fn act(app: &AppHandle, event: &MenuEvent) -> Result<(), Box<dyn std::error::Err
         "pair" => windows_ui::open_pair(app)?,
         "place" => windows_ui::open_picker(app)?,
         "folder" => {
-            let folder = app
-                .state::<Arc<Engine>>()
-                .settings
-                .read(|s| s.folder.clone());
+            let folder = app.state::<Arc<Engine>>().folder();
             commands::show_folder(&folder)?;
         }
-        "autostart" => {
-            let autostart = app.autolaunch();
-            if autostart.is_enabled()? {
-                autostart.disable()?
-            } else {
-                autostart.enable()?
-            }
-        }
+        "settings" => windows_ui::open_settings(app)?,
         "quit" => app.exit(0),
         _ => {}
     }

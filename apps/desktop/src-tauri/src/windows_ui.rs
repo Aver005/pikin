@@ -11,6 +11,7 @@ use crate::{desktop_pin, engine::Engine, settings::BoardRect};
 
 pub const BOARD: &str = "board";
 pub const PAIR: &str = "pair";
+const SETTINGS: &str = "settings";
 const PICKER: &str = "picker";
 const MARGIN: u32 = 32;
 const DEFAULT_SIZE: (f64, f64) = (360.0, 440.0);
@@ -82,6 +83,21 @@ pub fn open_pair(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(window) = app.get_webview_window(SETTINGS) {
+        window.unminimize()?;
+        return window.set_focus();
+    }
+    page(app, SETTINGS)
+        .title("Pikin: настройки")
+        .inner_size(480.0, 540.0)
+        .resizable(false)
+        .maximizable(false)
+        .center()
+        .build()
+        .map(drop)
 }
 
 /// Сообщает доске о новых файлах. Пустая доска прозрачна и для мыши: под ней могут быть ярлыки.

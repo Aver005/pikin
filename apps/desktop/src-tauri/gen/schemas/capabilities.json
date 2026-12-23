@@ -1,1 +1,1 @@
-{"default":{"identifier":"default","description":"Окна только слушают события, остальное делают свои команды","local":true,"windows":["board","pair","picker-*"],"permissions":["core:event:default"]}}
+{"default":{"identifier":"default","description":"Окна только слушают события, остальное делают свои команды","local":true,"windows":["board","pair","settings","picker-*"],"permissions":["core:event:default"]}}

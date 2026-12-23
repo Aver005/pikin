@@ -11,6 +11,16 @@
             android:targetPackage="ru.kiviuly.pikin" />
     </shortcut>
     <shortcut
+        android:shortcutId="text"
+        android:icon="@drawable/shortcut_text"
+        android:shortcutShortLabel="@string/text"
+        android:shortcutLongLabel="@string/text_long">
+        <intent
+            android:action="ru.kiviuly.pikin.TEXT"
+            android:targetClass="ru.kiviuly.pikin.GalleryActivity"
+            android:targetPackage="ru.kiviuly.pikin" />
+    </shortcut>
+    <shortcut
         android:shortcutId="favorites"
         android:icon="@drawable/shortcut_favorites"
         android:shortcutShortLabel="@string/favorites"

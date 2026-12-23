@@ -28,12 +28,13 @@ import ru.kiviuly.pikin.pc.PcLink
 import ru.kiviuly.pikin.pc.PcRefused
 import ru.kiviuly.pikin.send.Parcel
 import ru.kiviuly.pikin.send.SendJob
+import ru.kiviuly.pikin.send.noteParcel
 import java.util.UUID
 
 /** В документах те же вкладки читаются как «Недавние», «Папки» и «Избранное». */
 enum class Tab { Feed, Albums, Favorites }
 
-enum class Mode { Media, Docs }
+enum class Mode { Media, Docs, Text }
 
 enum class Presence { Online, Silent, Stranger }
 
@@ -58,6 +59,7 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     val sending = pikin.sender.state
     val thumbs = pikin.thumbs
     val docs = DocsModel(app, viewModelScope)
+    val note = NoteModel(prefs, viewModelScope)
 
     var mode by mutableStateOf(Mode.Media)
         private set
@@ -142,10 +144,10 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         sortFavorites()
     }
 
-    fun switchMode() { mode = if (mode == Mode.Media) Mode.Docs else Mode.Media; touched = null }
+    fun show(next: Mode) { mode = next; touched = null }
 
-    /** Сколько выбрано в режиме, которого сейчас не видно. Номера документов отрицательные. */
-    fun hiddenPicks() = selection.marks.keys.count { (it < 0) == (mode == Mode.Media) }
+    /** Выбрано ли что-то в этом режиме. Номера документов отрицательные. */
+    fun hasPicks(where: Mode) = where != Mode.Text && selection.marks.keys.any { (it < 0) == (where == Mode.Docs) }
 
     fun toggleBrush() { lightBrush = !lightBrush }
     fun tap(id: Long, brush: Mark = this.brush) { selection = selection.tap(id, brush); touched = id }
@@ -184,9 +186,12 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         Presence.Stranger
     }
 
+    val canSend get() = if (mode == Mode.Text) note.isReady else selection.size > 0
+
+    /** Шлёт то, что на экране: в режиме текста — текст, иначе всё выделенное. */
     fun send() {
         val computer = computers.value.chosen ?: return
-        if (selection.size == 0 || checking) return
+        if (!canSend || checking) return
         viewModelScope.launch {
             if (presence[computer.id] != Presence.Online) {
                 checking = true
@@ -204,21 +209,28 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     fun sendTo(computer: Computer) {
         notice = null
         choose(computer.id)
-        enqueue(computer)
+        viewModelScope.launch { enqueue(computer) }
     }
 
-    private fun enqueue(computer: Computer) {
+    private suspend fun enqueue(computer: Computer) {
+        if (mode == Mode.Text) {
+            val text = note.take()
+            pikin.outbox.add(listOf(withContext(Dispatchers.IO) { getApplication<Application>().noteParcel(computer.id, null, text) }))
+        } else {
+            pikin.outbox.add(pack(computer))
+            clearSelection()
+            lightBrush = false
+        }
+        SendJob.start(getApplication())
+    }
+
+    private fun pack(computer: Computer): List<Parcel> {
         val marks = selection.marks
         val shots = marks.keys.mapNotNull { library?.byId?.get(it) }.sortedBy(Shot::takenAt)
         val files = marks.keys.mapNotNull { docs.known[it] }
         val count = shots.size + files.size
-        pikin.outbox.add(
-            files.map { Parcel(UUID.randomUUID().toString(), computer.id, Uri.fromFile(it.file), it.name, it.changedAt, batchSize = count) } +
-                shots.map { Parcel(UUID.randomUUID().toString(), computer.id, it.uri, it.name, it.takenAt, it.isVideo, marks[it.id] == Mark.Light, count) },
-        )
-        clearSelection()
-        lightBrush = false
-        SendJob.start(getApplication())
+        return files.map { Parcel(UUID.randomUUID().toString(), computer.id, Uri.fromFile(it.file), it.name, it.changedAt, batchSize = count) } +
+            shots.map { Parcel(UUID.randomUUID().toString(), computer.id, it.uri, it.name, it.takenAt, it.isVideo, marks[it.id] == Mark.Light, count) }
     }
 
     fun retry() {

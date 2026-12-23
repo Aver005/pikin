@@ -1,8 +1,9 @@
 //! Что окна могут попросить у программы.
 
 use std::{
+    collections::BTreeMap,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Command,
     sync::{
         Arc,
@@ -13,11 +14,12 @@ use std::{
 use qrcode::{EcLevel, QrCode, render::svg};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State, WebviewWindow, async_runtime};
+use tauri_plugin_autostart::ManagerExt;
 
 use crate::{
     board::Item,
     engine::Engine,
-    pictures,
+    explorer, pictures,
     settings::BoardRect,
     windows_ui::{self, BOARD},
 };
@@ -71,7 +73,128 @@ pub fn clear_board(app: AppHandle, engine: Shared) -> Reply<()> {
 
 #[tauri::command]
 pub fn open_folder(engine: Shared) -> Reply<()> {
-    show_folder(&engine.settings.read(|settings| settings.folder.clone())).map_err(tell)
+    show_folder(&engine.folder()).map_err(tell)
+}
+
+const KEEP_CHOICES: [u32; 3] = [1, 7, 30];
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    folder: PathBuf,
+    /// Выбранная папка недоступна, пока принимаем в `folder`.
+    missing_folder: Option<PathBuf>,
+    keep_days: Option<u32>,
+    /// Сколько файлов уйдёт в корзину сразу, если выбрать срок.
+    due: BTreeMap<u32, usize>,
+    left_behind: LeftBehind,
+    autostart: bool,
+    phones: Vec<PhoneView>,
+}
+
+#[derive(Serialize)]
+struct LeftBehind {
+    count: usize,
+    bytes: u64,
+}
+
+#[derive(Serialize)]
+struct PhoneView {
+    id: String,
+    name: String,
+}
+
+#[tauri::command]
+pub fn settings_view(app: AppHandle, engine: Shared) -> SettingsView {
+    let (settings, folder) = (engine.settings.get(), engine.folder());
+    let left = engine.ledger.outside(&folder);
+    SettingsView {
+        missing_folder: (settings.folder != folder).then_some(settings.folder),
+        keep_days: settings.keep_days,
+        due: KEEP_CHOICES
+            .map(|days| (days, engine.ledger.older_than(days)))
+            .into(),
+        left_behind: LeftBehind {
+            count: left.len(),
+            bytes: left.iter().map(|(_, size)| size).sum(),
+        },
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        phones: settings
+            .phones
+            .into_iter()
+            .map(|p| PhoneView {
+                id: p.id,
+                name: p.name,
+            })
+            .collect(),
+        folder,
+    }
+}
+
+#[tauri::command]
+pub async fn choose_folder(window: WebviewWindow, engine: Shared<'_>) -> Reply<()> {
+    let (owner, start) = (window.hwnd().map_err(tell)?.0 as isize, engine.folder());
+    let engine = engine.inner().clone();
+    blocking(move || match explorer::pick_folder(owner, &start)? {
+        Some(chosen) => engine.change_folder(chosen),
+        None => Ok(()),
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn gather_files(app: AppHandle, engine: Shared<'_>) -> Reply<()> {
+    let engine = engine.inner().clone();
+    let result = blocking(move || engine.gather()).await;
+    // Даже при ошибке часть файлов уже переехала.
+    windows_ui::refresh_board(&app).map_err(tell)?;
+    result
+}
+
+#[tauri::command]
+pub fn set_keep_days(engine: Shared, days: Option<u32>) -> Reply<()> {
+    if days.is_some_and(|days| !KEEP_CHOICES.contains(&days)) {
+        return Err("такого срока нет".into());
+    }
+    engine
+        .settings
+        .update(|settings| settings.keep_days = days)
+        .map_err(tell)
+}
+
+#[tauri::command]
+pub fn set_autostart(app: AppHandle, on: bool) -> Reply<()> {
+    let autostart = app.autolaunch();
+    if on {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    }
+    .map_err(tell)
+}
+
+#[tauri::command]
+pub fn forget_phone(engine: Shared, id: String) -> Reply<()> {
+    engine.forget_phone(&id).map_err(tell)
+}
+
+#[tauri::command]
+pub fn pair_phone(app: AppHandle) -> Reply<()> {
+    // Окно создаёт главный поток, а команда пришла из другого.
+    let main = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = windows_ui::open_pair(&main) {
+            eprintln!("окно связки: {error}");
+        }
+    })
+    .map_err(tell)
+}
+
+async fn blocking(work: impl FnOnce() -> io::Result<()> + Send + 'static) -> Reply<()> {
+    async_runtime::spawn_blocking(work)
+        .await
+        .map_err(tell)?
+        .map_err(tell)
 }
 
 #[derive(Serialize)]

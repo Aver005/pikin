@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -82,6 +82,14 @@ impl Board {
     pub fn find(&self, id: &str) -> Option<Item> {
         self.0
             .read(|state| state.items.iter().find(|item| item.id == id).cloned())
+    }
+
+    pub fn moved(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.0.update(|state| {
+            for item in state.items.iter_mut().filter(|item| item.path == from) {
+                item.path = to.into();
+            }
+        })
     }
 
     pub fn clear(&self) -> io::Result<()> {

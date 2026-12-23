@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import ru.kiviuly.pikin.ui.AccessScreen
 import ru.kiviuly.pikin.ui.GalleryModel
 import ru.kiviuly.pikin.ui.GalleryScreen
+import ru.kiviuly.pikin.ui.Mode
 import ru.kiviuly.pikin.ui.PikinTheme
 import ru.kiviuly.pikin.ui.Tab
 
@@ -79,7 +80,8 @@ class GalleryActivity : ComponentActivity() {
     private fun handle(intent: Intent) {
         when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString?.let(model::pair)
-            OPEN_FAVORITES -> model.open(Tab.Favorites)
+            OPEN_FAVORITES -> { model.show(Mode.Media); model.open(Tab.Favorites) }
+            OPEN_TEXT -> model.show(Mode.Text)
             OPEN_SCANNER -> scan()
         }
     }
@@ -111,6 +113,7 @@ class GalleryActivity : ComponentActivity() {
     companion object {
         /** Пункты меню значка. Те же слова записаны в shortcuts.xml оболочки. */
         const val OPEN_FAVORITES = "ru.kiviuly.pikin.FAVORITES"
+        const val OPEN_TEXT = "ru.kiviuly.pikin.TEXT"
         const val OPEN_SCANNER = "ru.kiviuly.pikin.SCAN"
     }
 }

@@ -14,7 +14,7 @@ use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use tokio::{io::AsyncWriteExt, time::timeout};
 
-use crate::file_name;
+use crate::{file_name, secret};
 
 const STALE_PART: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Телефон ушёл из сети молча: отпускаем файл, чтобы он мог продолжить новым подключением.
@@ -55,7 +55,11 @@ pub enum ReceiveError {
 
 pub enum Received {
     Partly(u64),
-    Whole(PathBuf),
+    /// `ours` — файл положили сейчас, а не нашли на месте точно такой же.
+    Whole {
+        path: PathBuf,
+        ours: bool,
+    },
 }
 
 pub struct Incoming {
@@ -78,6 +82,22 @@ impl Incoming {
             busy: Mutex::default(),
             naming: Arc::default(),
         })
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Переносит сюда уже принятый файл из другой папки, даже с другого диска.
+    pub fn adopt(&self, file: &Path) -> io::Result<PathBuf> {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        // Между дисками это копия. Делаем её в стороне, чтобы в папке не мелькала половина.
+        let draft = self.parts.join(format!("{}.part", secret::random()));
+        fs::copy(file, &draft)?;
+        let _turn = self.naming.lock().unwrap();
+        let (path, _) = place(&draft, &self.folder, &name)?;
+        fs::remove_file(file)?;
+        Ok(path)
     }
 
     pub fn received(&self, id: &str) -> Result<u64, ReceiveError> {
@@ -142,13 +162,13 @@ impl Incoming {
 
         let (folder, name) = (self.folder.clone(), file_name::clean(&meta.name));
         let naming = self.naming.clone();
-        let path = tokio::task::spawn_blocking(move || {
+        let (path, ours) = tokio::task::spawn_blocking(move || {
             let _turn = naming.lock().unwrap();
             place(&part, &folder, &name)
         })
         .await
         .map_err(io::Error::other)??;
-        Ok(Received::Whole(path))
+        Ok(Received::Whole { path, ours })
     }
 
     // Номер становится именем файла, поэтому пускаем только буквы, цифры и дефис.
@@ -190,16 +210,16 @@ impl Drop for Turn<'_> {
 }
 
 /// Переносит готовый файл в папку. Точная копия под тем же именем второй раз не ложится.
-fn place(part: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
+fn place(part: &Path, folder: &Path, name: &str) -> io::Result<(PathBuf, bool)> {
     let named = folder.join(name);
     // Не прочитали старый файл — считаем другим и кладём новый рядом.
     if named.is_file() && same_content(part, &named).unwrap_or(false) {
         fs::remove_file(part)?;
-        return Ok(named);
+        return Ok((named, false));
     }
     let path = file_name::free_path(folder, name);
     fs::rename(part, &path)?;
-    Ok(path)
+    Ok((path, true))
 }
 
 fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
@@ -277,7 +297,7 @@ mod tests {
             .await
             .unwrap()
         {
-            Received::Whole(path) => path,
+            Received::Whole { path, .. } => path,
             Received::Partly(at) => panic!("принято только {at}"),
         }
     }
@@ -295,7 +315,8 @@ mod tests {
         let repeat = incoming.append(ID, &meta, 0, body("hello")).await;
         assert!(matches!(repeat, Err(ReceiveError::WrongOffset(5))));
 
-        let Received::Whole(path) = incoming.append(ID, &meta, 5, body("world")).await.unwrap()
+        let Received::Whole { path, .. } =
+            incoming.append(ID, &meta, 5, body("world")).await.unwrap()
         else {
             panic!("файл не собрался")
         };
@@ -349,7 +370,7 @@ mod tests {
             ..meta("a.jpg", 3)
         };
         let result = incoming.append(ID, &meta, 0, body("abc")).await.unwrap();
-        assert!(matches!(result, Received::Whole(path) if path.exists()));
+        assert!(matches!(result, Received::Whole { path, .. } if path.exists()));
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -368,7 +389,7 @@ mod tests {
             })
             .collect();
         for task in tasks {
-            assert!(matches!(task.await.unwrap(), Ok(Received::Whole(_))));
+            assert!(matches!(task.await.unwrap(), Ok(Received::Whole { .. })));
         }
         let files = fs::read_dir(dir.path())
             .unwrap()

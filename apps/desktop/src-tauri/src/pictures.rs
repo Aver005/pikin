@@ -242,10 +242,10 @@ impl Drop for Clipboard {
     }
 }
 
-struct Com;
+pub struct Com;
 
 impl Com {
-    fn enter() -> io::Result<Self> {
+    pub fn enter() -> io::Result<Self> {
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
         Ok(Self)
     }
