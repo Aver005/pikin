@@ -465,14 +465,14 @@ mod tests {
         home.core.outgoing.add_file(&phone.id, &file).unwrap();
 
         let (_, hello) = home
-            .call(Method::GET, "/v1/hello", &[key.clone()], "")
+            .call(Method::GET, "/v1/hello", std::slice::from_ref(&key), "")
             .await;
         assert_eq!(
             (&hello["waiting"], &hello["relay"]),
             (&json!(1), &Value::Null)
         );
         let (_, list) = home
-            .call(Method::GET, "/v1/outbox", &[key.clone()], "")
+            .call(Method::GET, "/v1/outbox", std::slice::from_ref(&key), "")
             .await;
         assert_eq!(
             (&list[0]["name"], &list[0]["size"]),
@@ -481,7 +481,12 @@ mod tests {
         let path = format!("/v1/outbox/{}", list[0]["id"].as_str().unwrap());
         // Хвост «89» — это ещё и правильный JSON, поэтому читается тем же помощником.
         let (_, tail) = home
-            .call(Method::GET, &format!("{path}?offset=8"), &[key.clone()], "")
+            .call(
+                Method::GET,
+                &format!("{path}?offset=8"),
+                std::slice::from_ref(&key),
+                "",
+            )
             .await;
         assert_eq!(tail, json!(89));
         assert!(
@@ -489,7 +494,8 @@ mod tests {
                 .outgoing
                 .is_moving(list[0]["id"].as_str().unwrap(), SILENCE)
         );
-        home.call(Method::DELETE, &path, &[key.clone()], "").await;
+        home.call(Method::DELETE, &path, std::slice::from_ref(&key), "")
+            .await;
         let (gone, _) = home.call(Method::GET, &path, &[key], "").await;
         assert_eq!(gone, StatusCode::NOT_FOUND);
         assert!(file.exists());
@@ -500,7 +506,7 @@ mod tests {
         let home = Home::new();
         let key = home.pair().await;
         let (none, _) = home
-            .call(Method::GET, "/v1/relay", &[key.clone()], "")
+            .call(Method::GET, "/v1/relay", std::slice::from_ref(&key), "")
             .await;
         assert_eq!(none, StatusCode::NOT_FOUND);
         let settings = crate::relay::RelaySettings {

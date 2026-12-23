@@ -100,6 +100,13 @@ impl Incoming {
         Ok(path)
     }
 
+    /// Недокачанное больше не понадобится.
+    pub fn discard(&self, id: &str) {
+        if let Ok(part) = self.part(id) {
+            let _ = fs::remove_file(part);
+        }
+    }
+
     pub fn received(&self, id: &str) -> Result<u64, ReceiveError> {
         Ok(fs::metadata(self.part(id)?).map_or(0, |meta| meta.len()))
     }

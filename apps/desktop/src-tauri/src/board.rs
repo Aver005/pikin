@@ -202,7 +202,7 @@ mod tests {
         assert!(!board.sweep().unwrap());
         board.clear().unwrap();
         assert_eq!(ids(&board), ["1"]);
-        assert_eq!(board.pinned_paths(), [old.path.clone()]);
+        assert_eq!(board.pinned_paths(), std::slice::from_ref(&old.path));
         // Прислали тот же файл ещё раз — остаётся закреплённым.
         board.add(item(&dir, "3", "a.jpg", now_ms())).unwrap();
         assert!(board.items()[0].pinned);

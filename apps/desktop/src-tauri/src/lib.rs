@@ -91,7 +91,7 @@ pub fn run() {
                 responder.respond(reply.body(body).expect("заголовки постоянные"));
             });
         })
-        .setup(|app| Ok(start(app.handle())?))
+        .setup(|app| start(app.handle()))
         .build(tauri::generate_context!())
         .expect("программа не собралась")
         .run(|_, event| {

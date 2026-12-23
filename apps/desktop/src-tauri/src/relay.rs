@@ -5,6 +5,7 @@ use std::{io, time::Duration};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::time::timeout;
 
 use crate::secret;
 
@@ -94,12 +95,12 @@ impl Relay {
 
     /// Открытый поток событий: без общего срока, живость проверяет вызвавший.
     pub async fn events(&self) -> io::Result<Response> {
-        accept(self.request(Method::GET, "/events").send().await)
+        open(self.request(Method::GET, "/events")).await
     }
 
     pub async fn download(&self, id: &str, offset: u64) -> io::Result<Response> {
         let path = format!("/parcels/{id}?offset={offset}");
-        accept(self.request(Method::GET, &path).send().await)
+        open(self.request(Method::GET, &path)).await
     }
 
     pub async fn remove(&self, id: &str) -> io::Result<()> {
@@ -153,6 +154,12 @@ impl Relay {
             .request(method, url)
             .bearer_auth(&self.link.pc_token)
     }
+}
+
+/// Ждём только начала ответа: само тело может ехать сколько угодно.
+async fn open(request: RequestBuilder) -> io::Result<Response> {
+    let answer = timeout(ANSWER, request.send()).await;
+    accept(answer.map_err(|_| io::Error::other("сервер молчит"))?)
 }
 
 async fn send(request: RequestBuilder) -> io::Result<Response> {

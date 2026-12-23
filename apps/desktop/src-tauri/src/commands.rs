@@ -100,7 +100,15 @@ pub async fn set_relay(engine: Shared<'_>, relay: Option<RelaySettings>) -> Repl
         }
         None => None,
     };
-    engine.set_relay(relay).map_err(tell)
+    let old = engine.links().map_err(tell)?;
+    engine.set_relay(relay.clone()).map_err(tell)?;
+    if let Some((settings, links)) = old
+        && relay.is_none_or(|relay| relay.url != settings.url)
+    {
+        let links = links.into_iter().map(|(_, link)| link).collect();
+        async_runtime::spawn(courier::part(settings, links));
+    }
+    Ok(())
 }
 
 /// Отправляет на телефон то, что сейчас в буфере: текст, файлы или снимок экрана.
@@ -332,7 +340,15 @@ pub fn set_autostart(app: AppHandle, on: bool) -> Reply<()> {
 
 #[tauri::command]
 pub fn forget_phone(engine: Shared, id: String) -> Reply<()> {
-    engine.forget_phone(&id).map_err(tell)
+    let link = engine.settings.read(|settings| {
+        let phone = settings.phones.iter().find(|phone| phone.id == id)?;
+        settings.relay.clone().zip(phone.link.clone())
+    });
+    engine.forget_phone(&id).map_err(tell)?;
+    if let Some((relay, link)) = link {
+        async_runtime::spawn(courier::part(relay, vec![link]));
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -1,7 +1,11 @@
 //! Почтальон. Забирает с сервера то, что телефон прислал издалека, и отвозит туда то,
 //! за чем телефон не пришёл по домашней сети.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{Stream, StreamExt, stream};
@@ -18,7 +22,7 @@ use crate::{
     incoming::{FileMeta, Received},
     outgoing::Parcel,
     relay::{Link, Relay, RelaySettings},
-    seal::{CHUNK, SEALED_CHUNK, Seal, To, chunks, sealed_size},
+    seal::{CHUNK, SEALED_CHUNK, Seal, Tampered, To, chunks, sealed_size},
 };
 
 /// Столько телефону хватает, чтобы проснуться и найти комп дома.
@@ -87,13 +91,15 @@ async fn talk(
 
     let outgoing = deliver_forever(engine, &relay, &key, phone);
     let incoming = async {
+        let mut heard = Vec::new();
         loop {
             let event = timeout(DEAF, events.next()).await;
             let event = event.map_err(|_| io::Error::other("связь с сервером пропала"))?;
             let Some(Ok(bytes)) = event else {
                 return Err(io::Error::other("сервер закрыл связь"));
             };
-            if bytes.windows(5).any(|part| part == b"inbox") {
+            heard.extend_from_slice(&bytes);
+            if is_inbox(&mut heard) {
                 collect(engine, &relay, &key).await?;
             }
         }
@@ -102,6 +108,18 @@ async fn talk(
         result = incoming => result,
         never = outgoing => match never {},
     }
+}
+
+/// Слово может прийти разорванным между двумя пакетами, поэтому недослушанную строку оставляем.
+fn is_inbox(heard: &mut Vec<u8>) -> bool {
+    let Some(end) = heard.iter().rposition(|&byte| byte == b'\n') else {
+        return false;
+    };
+    let rest = heard.split_off(end + 1);
+    let lines = std::mem::replace(heard, rest);
+    lines
+        .split(|&byte| byte == b'\n')
+        .any(|line| line == b"event: inbox")
 }
 
 /// Забирает всё, что ждёт. Битая посылка не должна загораживать остальные.
@@ -114,11 +132,34 @@ async fn collect(engine: &Arc<Engine>, relay: &Relay, key: &[u8]) -> io::Result<
                 relay.remove(&waiting.id).await?;
                 continue;
             };
-            take(engine, relay, &waiting.id, &meta, seal).await?;
+            if let Err(error) = take(engine, relay, &waiting.id, &meta, seal).await {
+                if !is_tampered(&error) {
+                    return Err(error);
+                }
+                eprintln!("посылка {} испорчена, выбрасываю", waiting.id);
+                engine.incoming().discard(&waiting.id);
+            }
         }
         relay.remove(&waiting.id).await?;
     }
     Ok(())
+}
+
+/// Подменённое не станет целым от повторов, в отличие от обрыва связи.
+fn is_tampered(error: &io::Error) -> bool {
+    let mut cause = error
+        .get_ref()
+        .map(|error| error as &(dyn std::error::Error + 'static));
+    while let Some(error) = cause {
+        if error.is::<Tampered>() {
+            return true;
+        }
+        let inner = error
+            .downcast_ref::<io::Error>()
+            .and_then(io::Error::get_ref);
+        cause = inner.map(|inner| inner as _).or_else(|| error.source());
+    }
+    false
 }
 
 fn read_label(seal: &Seal, label: &str, size: u64) -> Option<FileMeta> {
@@ -138,8 +179,22 @@ async fn take(
     // Начало могло прийти по домашней сети и оборваться посреди куска.
     let (first, skip) = (have / CHUNK, (have % CHUNK) as usize);
     let sealed = relay.download(id, first * SEALED_CHUNK).await?;
+    // Приём для любой ошибки говорит одно: «оборвалось». Настоящую причину запоминаем сами.
+    let fault = Arc::new(Mutex::new(None));
+    let noted = fault.clone();
     let body = opened(sealed.bytes_stream().boxed(), seal, first, meta.size, skip);
-    match incoming.append(id, meta, have, SLOW, Box::pin(body)).await {
+    let body = body.map(move |bytes| {
+        bytes.map_err(|error| {
+            let kind = error.kind();
+            *noted.lock().unwrap() = Some(error);
+            io::Error::from(kind)
+        })
+    });
+    let result = incoming.append(id, meta, have, SLOW, Box::pin(body)).await;
+    if let Some(error) = fault.lock().unwrap().take() {
+        return Err(error);
+    }
+    match result {
         Ok(Received::Whole { path, ours }) => engine.arrived(id, meta, path, ours),
         Ok(Received::Partly(_)) => Err(io::Error::other("посылка пришла не целиком")),
         Err(error) => Err(io::Error::other(error)),
@@ -219,8 +274,20 @@ async fn upload(relay: &Relay, key: &[u8], parcel: &Parcel) -> io::Result<()> {
     let (first, skip) = (done / SEALED_CHUNK, (done % SEALED_CHUNK) as usize);
     let mut file = File::open(&parcel.path).await?;
     file.seek(io::SeekFrom::Start(first * CHUNK)).await?;
-    let body = Body::wrap_stream(sealed(file, seal, first, parcel.size, skip));
-    relay.upload(&parcel.id, &label, size, done, body).await
+    // Общего срока у большого файла быть не может, поэтому следим, что он вообще движется.
+    let moved = Arc::new(Mutex::new(Instant::now()));
+    let ticks = moved.clone();
+    let body = sealed(file, seal, first, parcel.size, skip);
+    let body = Body::wrap_stream(body.inspect(move |_| *ticks.lock().unwrap() = Instant::now()));
+    let stalled = async {
+        while moved.lock().unwrap().elapsed() < SLOW {
+            sleep(Duration::from_secs(5)).await;
+        }
+    };
+    tokio::select! {
+        result = relay.upload(&parcel.id, &label, size, done, body) => result,
+        () = stalled => Err(io::Error::other("сервер перестал принимать")),
+    }
 }
 
 fn sealed(
@@ -246,6 +313,16 @@ fn sealed(
             Ok(Some((bytes, (file, seal, index + 1, 0))))
         },
     )
+}
+
+/// Прощается с сервером: забытый телефон не должен и дальше слать туда посылки.
+pub async fn part(settings: RelaySettings, links: Vec<Link>) {
+    for link in links {
+        let gone = async { Relay::new(settings.clone(), link)?.unregister().await };
+        if let Err(error) = gone.await {
+            eprintln!("связка на сервере осталась: {error}");
+        }
+    }
 }
 
 /// Проверяет адрес и ключ, заведя и сразу убрав пробную связку.
@@ -274,6 +351,32 @@ mod tests {
             .map(|part| Ok(axum::body::Bytes::copy_from_slice(part)))
             .collect();
         stream::iter(parts)
+    }
+
+    #[test]
+    fn word_torn_between_packets_is_still_heard() {
+        let mut heard = b"event: inb".to_vec();
+        assert!(!is_inbox(&mut heard));
+        heard.extend_from_slice(b"ox\ndata: {}\n\n: \xd1");
+        assert!(is_inbox(&mut heard));
+        heard.extend_from_slice(b"\x82\n\n");
+        assert!(!is_inbox(&mut heard));
+    }
+
+    #[tokio::test]
+    async fn tampering_is_told_from_a_broken_road() {
+        let seal = || Seal::new(&[9; 32], "parcel-1", To::Pc);
+        let mut chunk = b"hello".to_vec();
+        seal().seal_chunk(0, true, &mut chunk);
+        let cut = all(opened(crumbs(&chunk[..8]), seal(), 0, 5, 0))
+            .await
+            .unwrap_err();
+        assert!(!is_tampered(&cut));
+        chunk[2] ^= 1;
+        let bad = all(opened(crumbs(&chunk), seal(), 0, 5, 0))
+            .await
+            .unwrap_err();
+        assert!(is_tampered(&bad));
     }
 
     #[tokio::test]

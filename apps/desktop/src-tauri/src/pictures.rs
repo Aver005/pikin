@@ -101,7 +101,9 @@ unsafe fn pixels(bitmap: HBITMAP) -> io::Result<RgbImage> {
         return Err(io::Error::other("Windows не отдала превью"));
     }
     let rgb = bgra
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[2], p[1], p[0]])
         .collect();
     RgbImage::from_raw(width as u32, height as u32, rgb)
@@ -167,7 +169,9 @@ pub fn read_clipboard(owner: isize) -> io::Result<Option<Clip>> {
     }
     if let Some(text) = clip_data(CF_UNICODETEXT).map(clip_bytes) {
         let units = text
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
         let text =
             String::from_utf16_lossy(&units.take_while(|&unit| unit != 0).collect::<Vec<_>>());
@@ -241,7 +245,12 @@ fn to_dib(image: &RgbImage) -> Vec<u8> {
     let mut out = Vec::with_capacity(head.len() + row * height as usize);
     out.extend_from_slice(head);
     for line in image.as_raw().chunks_exact(width as usize * 3).rev() {
-        out.extend(line.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0]]));
+        out.extend(
+            line.as_chunks::<3>()
+                .0
+                .iter()
+                .flat_map(|p| [p[2], p[1], p[0]]),
+        );
         out.resize(out.len().next_multiple_of(4), 0);
     }
     out

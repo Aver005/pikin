@@ -46,6 +46,9 @@ pub enum Stage {
     Stored,
 }
 
+/// Телефон и его связка на сервере.
+pub type Links = Vec<(String, Link)>;
+
 pub struct Engine {
     pub settings: JsonFile<Settings>,
     pub board: Board,
@@ -199,7 +202,7 @@ impl Engine {
     }
 
     /// Сервер и связки со всеми телефонами. Кому связки не хватает, тому заводим.
-    pub fn links(&self) -> io::Result<Option<(RelaySettings, Vec<(String, Link)>)>> {
+    pub fn links(&self) -> io::Result<Option<(RelaySettings, Links)>> {
         if self
             .settings
             .read(|settings| settings.phones.iter().any(|phone| phone.link.is_none()))

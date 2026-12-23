@@ -148,9 +148,23 @@ impl Outgoing {
             .is_some_and(|at| at.elapsed() < within)
     }
 
-    /// Убирает то, что уже не доедет: просроченное, изменённое и адресованное забытым телефонам.
+    /// Убирает просроченное и адресованное забытым телефонам. Файл, который поменяли, пока он
+    /// ждал, отправляем заново под новым номером.
     pub fn sweep(&self, phones: &[String]) -> io::Result<()> {
         let now = now_ms();
+        let changed = self
+            .queue
+            .read(|queue| queue.iter().any(|parcel| !parcel.is_same()));
+        if changed {
+            self.queue.update(|queue| {
+                for parcel in queue.iter_mut().filter(|parcel| !parcel.is_same()) {
+                    if let Ok((size @ 1.., modified)) = stamp(&parcel.path) {
+                        (parcel.size, parcel.modified) = (size, modified);
+                        parcel.id = secret::random();
+                    }
+                }
+            })?;
+        }
         let stale = |parcel: &Parcel| {
             now.saturating_sub(parcel.created_at) > LIFETIME_MS
                 || !phones.contains(&parcel.phone)
@@ -214,8 +228,13 @@ mod tests {
         out.add_file("p001", &file).unwrap();
         fs::write(&file, "раз, два").unwrap();
         assert!(out.waiting("p001").is_empty());
+        let old = out.queue.get()[0].id.clone();
         out.sweep(&["p001".into()]).unwrap();
-        assert!(out.queue.get().is_empty() && file.exists());
+        let again = out.waiting("p001").remove(0);
+        assert!(again.id != old && again.size == fs::metadata(&file).unwrap().len());
+        fs::remove_file(&file).unwrap();
+        out.sweep(&["p001".into()]).unwrap();
+        assert!(out.queue.get().is_empty());
     }
 
     #[test]

@@ -79,11 +79,11 @@ impl Ledger {
         }
         let mut settled = Vec::new();
         for entry in expired {
-            if entry.is_untouched() {
-                if let Err(error) = trash(&entry.path) {
-                    eprintln!("не убрали {}: {error}", entry.path.display());
-                    continue;
-                }
+            if entry.is_untouched()
+                && let Err(error) = trash(&entry.path)
+            {
+                eprintln!("не убрали {}: {error}", entry.path.display());
+                continue;
             }
             settled.push(entry.path);
         }
