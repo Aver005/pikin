@@ -47,6 +47,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::board_items,
             commands::copy_item,
+            commands::open_item,
             commands::clear_board,
             commands::open_folder,
             commands::invite,

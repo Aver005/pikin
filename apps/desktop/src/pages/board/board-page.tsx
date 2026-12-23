@@ -22,6 +22,7 @@ export function BoardPage() {
                 item={item}
                 note={note?.id === item.id ? note.text : null}
                 onCopy={copy}
+                onOpen={commands.openItem}
               />
             ))}
           </ul>

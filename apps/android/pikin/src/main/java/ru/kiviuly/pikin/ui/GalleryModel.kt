@@ -8,12 +8,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ru.kiviuly.pikin.PairResult
 import ru.kiviuly.pikin.Pikin
 import ru.kiviuly.pikin.media.Library
@@ -45,6 +47,9 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     private val pikin = Pikin.of(app)
     private val prefs = app.getSharedPreferences("pikin", Context.MODE_PRIVATE)
     private var watching: Job? = null
+    private var albumId: Long? = null
+    private var openingAlbum: Job? = null
+    private var sortingFavorites: Job? = null
 
     val computers = pikin.computers.state
     val sending = pikin.sender.state
@@ -53,9 +58,15 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     /** `null` — ещё читаем память телефона. */
     var library by mutableStateOf<Library?>(null)
         private set
-    var tab by mutableStateOf(Tab.Feed)
+    /** Полки собираем заранее, в фоне: переключение вкладок ничего не ждёт. */
+    var feed by mutableStateOf<Shelf?>(null)
         private set
-    var albumId by mutableStateOf<Long?>(null)
+    var favoriteFeed by mutableStateOf<Shelf?>(null)
+        private set
+    /** Открытый альбом. Появляется уже собранным. */
+    var album by mutableStateOf<Shelf?>(null)
+        private set
+    var tab by mutableStateOf(Tab.Feed)
         private set
     var favorites by mutableStateOf(prefs.getStringSet(FAVORITES, null).orEmpty().map(String::toLong).toSet())
         private set
@@ -81,17 +92,46 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     }
 
     // Удалённые из памяти телефона снимки не должны остаться в выделении.
-    private fun accept(fresh: Library) {
+    private suspend fun accept(fresh: Library) {
+        val sorted = shelf(fresh.shots)
         library = fresh
+        feed = sorted
+        sortFavorites()
+        albumId?.let(::openAlbum)
         if (selection.marks.keys.any { it !in fresh.byId }) selection = Selection(selection.marks.filterKeys { it in fresh.byId })
     }
 
-    fun open(next: Tab) { tab = next; albumId = null }
-    fun openAlbum(id: Long?) { albumId = id }
+    /** Повторный тап по «Альбомам» выходит из открытого альбома к списку. */
+    fun open(next: Tab) {
+        if (next == tab && next == Tab.Albums) closeAlbum()
+        tab = next
+    }
+
+    fun openAlbum(id: Long) {
+        albumId = id
+        openingAlbum?.cancel()
+        openingAlbum = viewModelScope.launch { album = shelf(library?.shots.orEmpty()) { it.albumId == id } }
+    }
+
+    fun closeAlbum() {
+        openingAlbum?.cancel()
+        albumId = null
+        album = null
+    }
+
+    private fun sortFavorites() {
+        val chosen = favorites
+        sortingFavorites?.cancel()
+        sortingFavorites = viewModelScope.launch { favoriteFeed = shelf(library?.shots.orEmpty()) { it.albumId in chosen } }
+    }
+
+    private suspend fun shelf(shots: List<Shot>, fits: (Shot) -> Boolean = { true }) =
+        withContext(Dispatchers.Default) { Shelf(shots.filter(fits).byDays()) }
 
     fun toggleFavorite(id: Long) {
         favorites = if (id in favorites) favorites - id else favorites + id
         prefs.edit().putStringSet(FAVORITES, favorites.mapTo(HashSet(), Long::toString)).apply()
+        sortFavorites()
     }
 
     fun toggleBrush() { lightBrush = !lightBrush }

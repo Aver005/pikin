@@ -1,8 +1,11 @@
 package ru.kiviuly.pikin.media
 
+import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.database.ContentObserver
+import android.database.Cursor
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -33,28 +36,39 @@ fun Context.watchLibrary(): Flow<Library> = callbackFlow {
     awaitClose { contentResolver.unregisterContentObserver(observer) }
 }.conflate().map { Library(readLibrary()) }.flowOn(Dispatchers.IO)
 
-private fun Context.readLibrary(): List<Shot> {
+/** Самый свежий снимок, для быстрой отправки мимо галереи. */
+fun Context.latestShot(): Shot? = readLibrary(limit = 1).firstOrNull()
+
+private fun Context.readLibrary(limit: Int? = null): List<Shot> {
     val kinds = "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
-    val shots = ArrayList<Shot>()
-    contentResolver.query(FILES, COLUMNS, kinds, null, null)?.use { row ->
-        while (row.moveToNext()) {
-            val id = row.getLong(0)
-            val video = row.getInt(1) == FileColumns.MEDIA_TYPE_VIDEO
-            val table = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            shots += Shot(
-                id = id,
-                uri = ContentUris.withAppendedId(table, id),
-                name = row.getString(2) ?: "$id",
-                // У скриншотов и картинок из чатов даты съёмки часто нет.
-                takenAt = row.getLong(3).takeIf { it > 0 } ?: (row.getLong(4) * 1000),
-                size = row.getLong(5),
-                width = row.getInt(6),
-                height = row.getInt(7),
-                albumId = row.getLong(8),
-                album = row.getString(9) ?: "Память телефона",
-                durationMs = if (video) row.getLong(10) else null,
-            )
+    val query = Bundle().apply {
+        putString(ContentResolver.QUERY_ARG_SQL_SELECTION, kinds)
+        if (limit != null) {
+            putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(MediaColumns.DATE_ADDED, MediaColumns._ID))
+            putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+            putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
         }
     }
+    val shots = ArrayList<Shot>()
+    contentResolver.query(FILES, COLUMNS, query, null)?.use { row -> while (row.moveToNext()) shots += row.toShot() }
     return shots.sortedByDescending(Shot::takenAt)
+}
+
+private fun Cursor.toShot(): Shot {
+    val id = getLong(0)
+    val video = getInt(1) == FileColumns.MEDIA_TYPE_VIDEO
+    val table = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    return Shot(
+        id = id,
+        uri = ContentUris.withAppendedId(table, id),
+        name = getString(2) ?: "$id",
+        // У скриншотов и картинок из чатов даты съёмки часто нет.
+        takenAt = getLong(3).takeIf { it > 0 } ?: (getLong(4) * 1000),
+        size = getLong(5),
+        width = getInt(6),
+        height = getInt(7),
+        albumId = getLong(8),
+        album = getString(9) ?: "Память телефона",
+        durationMs = if (video) getLong(10) else null,
+    )
 }

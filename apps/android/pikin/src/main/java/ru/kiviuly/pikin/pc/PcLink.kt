@@ -25,7 +25,7 @@ class PcRefused(val status: Int, val code: String) : IOException("комп от�
 
 data class Progress(val received: Long, val done: Boolean)
 
-data class Label(val name: String, val size: Long, val takenAt: Long, val batchSize: Int)
+data class Label(val name: String, val size: Long, val takenAt: Long, val batchSize: Int, val note: Boolean)
 
 private const val CONNECT_MS = 2500
 private const val READ_MS = 20_000
@@ -117,7 +117,7 @@ class PcLink(cert: String, private val token: String? = null) {
     private fun JSONObject.toProgress() = Progress(getLong("received"), getBoolean("done"))
 
     private fun Label.encode() = JSONObject()
-        .put("name", name).put("size", size).put("takenAt", takenAt).put("batchSize", batchSize)
+        .put("name", name).put("size", size).put("takenAt", takenAt).put("batchSize", batchSize).put("note", note)
         .toString().toByteArray().base64()
 
     private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) { work() }

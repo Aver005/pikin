@@ -40,6 +40,29 @@ pub async fn copy_item(app: AppHandle, engine: Shared<'_>, id: String) -> Reply<
     copy(&app, item).await.map(drop).map_err(tell)
 }
 
+/// Двойной щелчок: файл открывает его программа, заметку из одной ссылки — браузер.
+#[tauri::command]
+pub fn open_item(engine: Shared, id: String) -> Reply<()> {
+    let item = engine.board.find(&id).ok_or("файла уже нет")?;
+    let link = item
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| is_link(text));
+    let target = link.map_or_else(|| item.path.clone().into_os_string(), Into::into);
+    Command::new("explorer")
+        .arg(target)
+        .spawn()
+        .map(drop)
+        .map_err(tell)
+}
+
+// Только обычные адреса: текст пришёл извне, и другие схемы запустили бы программы.
+fn is_link(text: &str) -> bool {
+    (text.starts_with("https://") || text.starts_with("http://"))
+        && !text.contains(|c: char| c.is_whitespace() || c == '"')
+}
+
 #[tauri::command]
 pub fn clear_board(app: AppHandle, engine: Shared) -> Reply<()> {
     engine.board.clear().map_err(tell)?;

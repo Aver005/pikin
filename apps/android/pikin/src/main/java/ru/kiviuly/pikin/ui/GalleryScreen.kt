@@ -6,14 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -22,28 +20,20 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import ru.kiviuly.pikin.media.Library
 import ru.kiviuly.pikin.pc.Paired
 import ru.kiviuly.pikin.send.Sending
 
-private val GRID_PADDING = PaddingValues(bottom = 128.dp)
-private val FEED = Tab.Feed to null
 private const val LANDED_MS = 1600L
 
 @Composable
@@ -52,8 +42,9 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
     val sending by model.sending.collectAsStateWithLifecycle()
     val library = model.library
 
-    BackHandler(model.selection.size > 0 || model.albumId != null) {
-        if (model.selection.size > 0) model.clearSelection() else model.openAlbum(null)
+    val inAlbum = model.tab == Tab.Albums && model.album != null
+    BackHandler(model.selection.size > 0 || inAlbum) {
+        if (model.selection.size > 0) model.clearSelection() else model.closeAlbum()
     }
     LaunchedEffect(sending) {
         if (sending is Sending.Landed) { delay(LANDED_MS); model.landedSeen() }
@@ -62,7 +53,7 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
     Box(Modifier.fillMaxSize().background(Look.Ground)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             ComputerTitle(paired, model, onScan)
-            Box(Modifier.weight(1f)) { if (library != null) Shelf(model, library) }
+            Box(Modifier.weight(1f)) { if (library != null) Shelves(model, library) }
         }
         BottomBar(
             tab = model.tab,
@@ -80,41 +71,6 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
         is Notice.Forgotten -> ForgottenNotice(notice.computer, { model.notice = null; onScan() }) { model.notice = null }
         is Notice.Pairing -> PairingNotice(notice.result, { model.notice = null; onScan() }) { model.notice = null }
         null -> (sending as? Sending.Stuck)?.let { StuckNotice(it, model.queued(), model::retry, onScan, model::dropQueue) }
-    }
-}
-
-/** Лента, альбомы или избранное: что выбрано внизу. */
-@Composable
-private fun Shelf(model: GalleryModel, library: Library) {
-    val (tab, albumId, favorites) = Triple(model.tab, model.albumId, model.favorites)
-    // Разложить тысячи снимков по дням небыстро, поэтому в фоне. Пока считаем, видна прежняя полка.
-    val shelf by produceState<Shelf?>(null, library, tab, albumId, favorites) {
-        value = withContext(Dispatchers.Default) {
-            val shots = when {
-                albumId != null -> library.shots.filter { it.albumId == albumId }
-                tab == Tab.Favorites -> library.shots.filter { it.albumId in favorites }
-                else -> library.shots
-            }
-            Shelf(tab to albumId, shots.byDays())
-        }
-    }
-    if (tab == Tab.Albums && albumId == null) {
-        AlbumGrid(library.albums, favorites, model.thumbs, PaddingValues(top = 8.dp, bottom = 128.dp), model::openAlbum, model::toggleFavorite)
-        return
-    }
-    val ready = shelf ?: return
-    if (ready.days.isEmpty()) {
-        val hint = if (tab == Tab.Favorites) "Отметь звездой альбомы, и их фото появятся здесь" else "Здесь пока нет фото"
-        Text(hint, Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 160.dp), Look.Dim, textAlign = TextAlign.Center)
-        return
-    }
-    val actions = remember(model) {
-        GridActions(model::tap, model::toggleDay, model::onlyDay, { model.selection }, model::drag) { model.opened = it }
-    }
-    // Лента помнит своё место, пока ходят по альбомам и избранному.
-    val feed = rememberLazyGridState()
-    key(ready.place) {
-        ShotGrid(model, ready, GRID_PADDING, actions, if (ready.place == FEED) feed else rememberLazyGridState())
     }
 }
 

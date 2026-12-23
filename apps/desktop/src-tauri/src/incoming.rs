@@ -28,6 +28,9 @@ pub struct FileMeta {
     pub taken_at: Option<u64>,
     #[serde(default = "one")]
     pub batch_size: u32,
+    /// Текст, которым поделились: на доске он карточка, а не файл.
+    #[serde(default)]
+    pub note: bool,
 }
 
 fn one() -> u32 {
@@ -260,6 +263,7 @@ mod tests {
             size,
             taken_at: Some(1_700_000_000_000),
             batch_size: 1,
+            note: false,
         }
     }
 

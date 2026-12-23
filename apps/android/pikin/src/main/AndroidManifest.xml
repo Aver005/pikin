@@ -36,10 +36,18 @@
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="image/*" />
-                <data android:mimeType="video/*" />
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
+
+        <!-- Открывается из меню значка, а его показывает система. Наружу не выставлен. -->
+        <activity
+            android:name=".LatestActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Pikin.Share" />
 
         <activity
             android:name=".ScanActivity"

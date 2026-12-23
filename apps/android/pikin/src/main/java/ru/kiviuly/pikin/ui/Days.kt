@@ -11,8 +11,8 @@ data class Day(val date: LocalDate, val title: String, val shots: List<Shot>)
 
 const val COLUMNS = 4
 
-/** Готовая к показу полка. [place] — вкладка и альбом, для которых она собрана. */
-class Shelf(val place: Pair<Tab, Long?>, val days: List<Day>) {
+/** Готовая к показу полка: дни и карта рядов для протяжки. */
+class Shelf(val days: List<Day>) {
     val ids = days.associate { day -> day.date to day.shots.map(Shot::id) }
     val rows = GridMap(ids.values.toList(), COLUMNS)
 }

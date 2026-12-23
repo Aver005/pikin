@@ -364,6 +364,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn note_keeps_its_text() {
+        let home = Home::new();
+        let text = "Купить молоко\nи хлеб";
+        let meta = json!({ "name": "Купить молоко.txt", "size": text.len(), "note": true });
+        let headers = [
+            home.pair().await,
+            ("x-file", URL_SAFE_NO_PAD.encode(meta.to_string())),
+        ];
+        home.call(Method::PUT, &format!("/v1/files/{ID}"), &headers, text)
+            .await;
+        let item = home.core.board.items().remove(0);
+        assert_eq!(
+            (item.kind, item.text.as_deref()),
+            (crate::board::Kind::Note, Some(text))
+        );
+    }
+
+    #[tokio::test]
     async fn batch_leaves_the_clipboard_alone() {
         let home = Home::new();
         let headers = [home.pair().await, about("a.jpg", 3, 2)];

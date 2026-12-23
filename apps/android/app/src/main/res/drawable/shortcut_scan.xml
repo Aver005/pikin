@@ -1,0 +1,10 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/pikin_ground" />
+    <foreground>
+        <vector android:width="108dp" android:height="108dp" android:viewportWidth="54" android:viewportHeight="54">
+            <group android:translateX="15" android:translateY="15">
+                <path android:pathData="M4,8V5.5A1.5,1.5 0 0 1 5.5,4H8M16,4h2.5A1.5,1.5 0 0 1 20,5.5V8M20,16v2.5a1.5,1.5 0 0 1 -1.5,1.5H16M8,20H5.500A1.5,1.5 0 0 1 4,18.5V16M8.5,8.5h2.5v2.5h-2.5zM13,8.500h2.500v2.500h-2.500zM8.500,13h2.500v2.500h-2.500zM13.500,13.500h2v2h-2z" android:strokeColor="#F0A43C" android:strokeLineCap="round" android:strokeLineJoin="round" android:strokeWidth="1.9" />
+            </group>
+        </vector>
+    </foreground>
+</adaptive-icon>

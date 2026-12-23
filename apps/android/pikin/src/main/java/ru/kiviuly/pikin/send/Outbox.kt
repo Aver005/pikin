@@ -17,9 +17,11 @@ data class Parcel(
     val uri: Uri,
     val name: String,
     val takenAt: Long,
-    val isVideo: Boolean,
-    val light: Boolean,
-    val batchSize: Int,
+    val isVideo: Boolean = false,
+    val light: Boolean = false,
+    val batchSize: Int = 1,
+    /** Текст: на компе он ляжет карточкой, а в буфер попадёт словами. */
+    val note: Boolean = false,
 )
 
 /** Очередь на диске: телефон убил приложение — отправка продолжится с того же места. */
@@ -46,7 +48,7 @@ class Outbox(context: Context) {
     private fun save(next: List<Parcel>) {
         val json = JSONArray(next.map {
             JSONObject().put("id", it.id).put("pc", it.computerId).put("uri", it.uri.toString()).put("name", it.name)
-                .put("takenAt", it.takenAt).put("video", it.isVideo).put("light", it.light).put("batch", it.batchSize)
+                .put("takenAt", it.takenAt).put("video", it.isVideo).put("light", it.light).put("batch", it.batchSize).put("note", it.note)
         })
         val out = file.startWrite()
         out.write(json.toString().toByteArray())
@@ -59,7 +61,7 @@ class Outbox(context: Context) {
         return JSONArray(file.readFully().decodeToString()).objects().map {
             Parcel(
                 it.getString("id"), it.getString("pc"), Uri.parse(it.getString("uri")), it.getString("name"),
-                it.getLong("takenAt"), it.getBoolean("video"), it.getBoolean("light"), it.getInt("batch"),
+                it.getLong("takenAt"), it.getBoolean("video"), it.getBoolean("light"), it.getInt("batch"), it.optBoolean("note"),
             )
         }
     }

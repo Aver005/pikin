@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="latest"
+        android:icon="@drawable/shortcut_latest"
+        android:shortcutShortLabel="@string/latest"
+        android:shortcutLongLabel="@string/latest_long">
+        <intent
+            android:action="ru.kiviuly.pikin.LATEST"
+            android:targetClass="ru.kiviuly.pikin.LatestActivity"
+            android:targetPackage="ru.kiviuly.pikin" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="favorites"
+        android:icon="@drawable/shortcut_favorites"
+        android:shortcutShortLabel="@string/favorites"
+        android:shortcutLongLabel="@string/favorites_long">
+        <intent
+            android:action="ru.kiviuly.pikin.FAVORITES"
+            android:targetClass="ru.kiviuly.pikin.GalleryActivity"
+            android:targetPackage="ru.kiviuly.pikin" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="scan"
+        android:icon="@drawable/shortcut_scan"
+        android:shortcutShortLabel="@string/scan"
+        android:shortcutLongLabel="@string/scan_long">
+        <intent
+            android:action="ru.kiviuly.pikin.SCAN"
+            android:targetClass="ru.kiviuly.pikin.GalleryActivity"
+            android:targetPackage="ru.kiviuly.pikin" />
+    </shortcut>
+</shortcuts>

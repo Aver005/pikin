@@ -1,6 +1,7 @@
 package ru.kiviuly.pikin.ui
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +40,9 @@ import ru.kiviuly.pikin.media.Thumbs
 @Composable
 fun ShotTile(shot: Shot, thumbs: Thumbs, mark: Mark?, zoomable: Boolean, onTap: () -> Unit, onOpen: () -> Unit) {
     val image by produceState(thumbs.ready(shot), shot.id) { if (value == null) value = thumbs.load(shot) }
+    // Готовое показываем сразу: мигать при прокрутке назад незачем.
+    val instant = remember(shot.id) { image != null }
+    val fade by animateFloatAsState(if (image != null || instant) 1f else 0f, tween(180), label = "превью")
     val squeeze by animateFloatAsState(if (mark == null) 0f else 1f, label = "выделение")
     val color = if (mark == Mark.Light) Look.Light else Look.Amber
 
@@ -61,6 +66,7 @@ fun ShotTile(shot: Shot, thumbs: Thumbs, mark: Mark?, zoomable: Boolean, onTap: 
                     scaleY = scaleX
                     shape = RoundedCornerShape(12.dp * squeeze)
                     clip = squeeze > 0f
+                    alpha = fade
                 },
             )
         }

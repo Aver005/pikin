@@ -79,8 +79,10 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
     private fun finish(parcel: Parcel) {
         outbox.remove(parcel.id)
         parcel.workFile().delete()
-        // Копия из «Поделиться» своё отслужила. Снимки галереи сюда не попадают.
-        if (parcel.uri.scheme == "file") parcel.uri.path?.let { File(it).delete() }
+        // Копия из «Поделиться» своё отслужила. Смотрим на папку, а не на вид ссылки:
+        // документы хозяина приходят такими же ссылками, и их трогать нельзя.
+        val file = parcel.uri.path?.let(::File)
+        if (parcel.uri.scheme == "file" && file?.parentFile == File(context.filesDir, "shared")) file.delete()
     }
 
     fun seen() { sending.value = Sending.Idle }
@@ -108,7 +110,7 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
                         // Продвинулись с прошлого раза — значит, связь живая, счёт неудач заново.
                         if (before.received > reached) failures = 0
                         reached = before.received
-                        val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize)
+                        val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize, parcel.note)
                         val after = withContext(Dispatchers.IO) { cargo.open() }.use { input ->
                             withContext(Dispatchers.IO) { input.skipNBytes(before.received) }
                             link.send(found.address, parcel.id, label, before.received, input) { onShare(it.toFloat() / cargo.size) }

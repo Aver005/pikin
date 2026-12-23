@@ -1,7 +1,8 @@
 //! Превью и буфер обмена средствами Windows: она сама умеет видео, HEIC и поворот снимка.
 
 use std::{
-    ffi::OsStr, io, mem::size_of, os::windows::ffi::OsStrExt, path::Path, thread, time::Duration,
+    ffi::OsStr, fs, io, mem::size_of, os::windows::ffi::OsStrExt, path::Path, thread,
+    time::Duration,
 };
 
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
@@ -16,7 +17,7 @@ use windows::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
-            Ole::{CF_DIB, CF_HDROP, CLIPBOARD_FORMAT},
+            Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, CLIPBOARD_FORMAT},
         },
         UI::Shell::{
             DROPFILES, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
@@ -115,6 +116,11 @@ pub fn copy(item: &Item, owner: isize, wanted: impl Fn() -> bool) -> io::Result<
     let image = (item.kind == Kind::Image)
         .then(|| dib(&item.path))
         .and_then(Result::ok);
+    let note = if item.kind == Kind::Note {
+        Some(wide_text(&fs::read(&item.path)?))
+    } else {
+        None
+    };
     let files = file_list(&item.path);
     // Владелец обязателен: без него Windows не даёт положить данные после очистки.
     let _open = Clipboard::open(HWND(owner as _))?;
@@ -122,6 +128,11 @@ pub fn copy(item: &Item, owner: isize, wanted: impl Fn() -> bool) -> io::Result<
         return Ok(false);
     }
     unsafe { EmptyClipboard()? };
+    // У заметки только текст: увидев рядом файл, чат прикрепил бы его вместо вставки.
+    if let Some(note) = note {
+        put(CF_UNICODETEXT, &note)?;
+        return Ok(true);
+    }
     if let Some(image) = image {
         put(CF_DIB, &image)?;
     }
@@ -158,6 +169,19 @@ fn to_dib(image: &RgbImage) -> Vec<u8> {
         out.resize(out.len().next_multiple_of(4), 0);
     }
     out
+}
+
+// Windows ждёт UTF-16, строки через CRLF и ноль в конце.
+fn wide_text(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(bytes);
+    let text = text
+        .trim_start_matches('\u{feff}')
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n");
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
 }
 
 fn file_list(path: &Path) -> Vec<u8> {
@@ -246,6 +270,16 @@ mod tests {
             to_dib(&image)[size_of::<BITMAPINFOHEADER>()..],
             [6, 5, 4, 0, 3, 2, 1, 0]
         );
+    }
+
+    #[test]
+    fn note_becomes_windows_text() {
+        let wide = wide_text("\u{feff}а\nб".as_bytes());
+        let units: Vec<u16> = wide
+            .chunks(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect();
+        assert_eq!(String::from_utf16(&units).unwrap(), "а\r\nб\0");
     }
 
     #[test]

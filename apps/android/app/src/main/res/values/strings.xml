@@ -1,0 +1,8 @@
+<resources>
+    <string name="latest">Последнее фото</string>
+    <string name="latest_long">Последнее фото на комп</string>
+    <string name="favorites">Избранное</string>
+    <string name="favorites_long">Открыть избранное</string>
+    <string name="scan">Подключить комп</string>
+    <string name="scan_long">Подключить комп</string>
+</resources>

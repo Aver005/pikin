@@ -1,7 +1,8 @@
 //! Всё, что программа умеет без окон. Окна узнают о событиях через `emit`.
 
 use std::{
-    io,
+    fs::File,
+    io::{self, Read},
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
 };
@@ -17,6 +18,8 @@ use crate::{
     secret,
     settings::{Phone, Settings},
 };
+
+const EXCERPT: usize = 600;
 
 pub enum Event {
     BoardChanged,
@@ -101,13 +104,25 @@ impl Engine {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let kind = kind_of(&name);
+        let kind = if meta.note {
+            Kind::Note
+        } else {
+            kind_of(&name)
+        };
+        let text = if meta.note {
+            Some(excerpt(&path)?)
+        } else {
+            None
+        };
+        let size = meta.size;
         let item = Item {
             id: id.into(),
             name,
             path,
             kind,
             received_at: now_ms(),
+            size,
+            text,
         };
         self.board.add(item.clone())?;
         (self.emit)(Event::BoardChanged);
@@ -116,6 +131,20 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// Первые строки заметки. Читаем с запасом на кириллицу, хвост с оборванной буквой отбрасываем.
+fn excerpt(path: &Path) -> io::Result<String> {
+    let mut start = Vec::new();
+    File::open(path)?
+        .take(EXCERPT as u64 * 4)
+        .read_to_end(&mut start)?;
+    let text = String::from_utf8_lossy(&start);
+    Ok(text
+        .trim_start_matches('\u{feff}')
+        .chars()
+        .take(EXCERPT)
+        .collect())
 }
 
 fn kind_of(name: &str) -> Kind {

@@ -3,6 +3,7 @@ package ru.kiviuly.pikin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.kiviuly.pikin.send.noteTitle
 import ru.kiviuly.pikin.ui.GridMap
 import ru.kiviuly.pikin.ui.Mark.Full
 import ru.kiviuly.pikin.ui.Mark.Light
@@ -72,5 +73,13 @@ class SelectionTest {
         assertEquals("3 декабря 2025", LocalDate.of(2025, 12, 3).title(now))
         assertEquals("0:09", clock(9_400))
         assertEquals("1:02:05", clock(3_725_000))
+    }
+
+    @Test fun `заметка получает понятное имя`() {
+        assertEquals("Список дел", noteTitle("Список дел", "молоко"))
+        assertEquals("Купить молоко", noteTitle(null, "\n  Купить молоко\nи хлеб"))
+        assertEquals("habr.com ru articles 1", noteTitle("", "https://habr.com/ru/articles/1"))
+        assertEquals("Заметка", noteTitle(null, "???"))
+        assertTrue(noteTitle(null, "слово ".repeat(40)).length <= 49)
     }
 }

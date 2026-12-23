@@ -22,6 +22,11 @@ pub struct Item {
     pub path: PathBuf,
     pub kind: Kind,
     pub received_at: u64,
+    #[serde(default)]
+    pub size: u64,
+    /// Начало заметки для карточки. Целиком текст лежит в файле.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -29,6 +34,7 @@ pub struct Item {
 pub enum Kind {
     Image,
     Video,
+    Note,
     File,
 }
 
@@ -126,6 +132,8 @@ mod tests {
             path,
             kind: Kind::Image,
             received_at,
+            size: 1,
+            text: None,
         }
     }
 

@@ -3,9 +3,11 @@ package ru.kiviuly.pikin.ui
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import ru.kiviuly.pikin.send.Sending
 
 private val HEIGHT = 60.dp
+private val TAB_WIDTH = 48.dp
 private val SHAPE = RoundedCornerShape(20.dp)
 private val TABS = listOf(Triple(Tab.Feed, Icons.Feed, "Лента"), Triple(Tab.Albums, Icons.Folder, "Альбомы"), Triple(Tab.Favorites, Icons.Star, "Избранное"))
 
@@ -51,17 +55,7 @@ fun BottomBar(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Row(Modifier.shadow(12.dp, SHAPE).height(HEIGHT).background(Look.Raised, SHAPE).padding(6.dp).selectableGroup()) {
-            TABS.forEach { (id, icon, name) ->
-                val active = id == tab
-                Box(
-                    Modifier.width(48.dp).fillMaxHeight().clip(RoundedCornerShape(14.dp))
-                        .background(if (active) Look.Ink.copy(alpha = 0.13f) else Look.Raised)
-                        .clickable(role = Role.Tab) { onTab(id) }.semantics { selected = active },
-                    Alignment.Center,
-                ) { Icon(icon, name, tint = if (active) Look.Ink else Look.Dim) }
-            }
-        }
+        Tabs(tab, onTab)
         Spacer(Modifier.weight(1f))
         val fill by animateColorAsState(if (light) Look.Light else Look.Raised, label = "сжатие")
         Box(
@@ -69,6 +63,29 @@ fun BottomBar(
             Alignment.Center,
         ) { Icon(Icons.Feather, "Сжатие", tint = if (light) Look.OnLight else Look.Dim) }
         send()
+    }
+}
+
+@Composable
+private fun Tabs(tab: Tab, onTab: (Tab) -> Unit) {
+    val place by animateFloatAsState(TABS.indexOfFirst { it.first == tab }.toFloat(), spring(dampingRatio = 0.82f, stiffness = 420f), label = "выделение вкладки")
+    Box(Modifier.shadow(12.dp, SHAPE).height(HEIGHT).background(Look.Raised, SHAPE).padding(6.dp)) {
+        // Сдвигаем при отрисовке: выделение плывёт ровно, даже когда рядом собирается лента.
+        Box(
+            Modifier.width(TAB_WIDTH).fillMaxHeight().graphicsLayer { translationX = place * TAB_WIDTH.toPx() }
+                .background(Look.Ink.copy(alpha = 0.13f), RoundedCornerShape(14.dp)),
+        )
+        Row(Modifier.selectableGroup()) {
+            TABS.forEach { (id, icon, name) ->
+                val active = id == tab
+                val tint by animateColorAsState(if (active) Look.Ink else Look.Dim, label = name)
+                Box(
+                    Modifier.width(TAB_WIDTH).fillMaxHeight().clip(RoundedCornerShape(14.dp))
+                        .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onTab(id) }.semantics { selected = active },
+                    Alignment.Center,
+                ) { Icon(icon, name, tint = tint) }
+            }
+        }
     }
 }
 

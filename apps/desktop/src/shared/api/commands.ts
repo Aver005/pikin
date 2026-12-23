@@ -1,12 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type ItemKind = "image" | "video" | "file";
+export type ItemKind = "image" | "video" | "note" | "file";
 
 export interface BoardItem {
   id: string;
   name: string;
   kind: ItemKind;
   receivedAt: number;
+  size: number;
+  /** Начало заметки. */
+  text?: string;
 }
 
 /** Физические пиксели от угла окна. */
@@ -20,6 +23,7 @@ export interface Rect {
 export const commands = {
   boardItems: () => invoke<BoardItem[]>("board_items"),
   copyItem: (id: string) => invoke<void>("copy_item", { id }),
+  openItem: (id: string) => invoke<void>("open_item", { id }),
   clearBoard: () => invoke<void>("clear_board"),
   openFolder: () => invoke<void>("open_folder"),
   invite: () => invoke<{ qr: string }>("invite"),

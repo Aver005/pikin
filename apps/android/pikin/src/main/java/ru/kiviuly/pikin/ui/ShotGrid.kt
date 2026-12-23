@@ -50,8 +50,10 @@ class GridActions(
 )
 
 @Composable
-fun ShotGrid(model: GalleryModel, shelf: Shelf, padding: PaddingValues, actions: GridActions, state: LazyGridState = rememberLazyGridState()) {
-    val selection = model.selection
+fun ShotGrid(model: GalleryModel, shelf: Shelf, active: Boolean, padding: PaddingValues, actions: GridActions, state: LazyGridState = rememberLazyGridState()) {
+    // Скрытая вкладка не перерисовывается на каждое касание, догонит при показе.
+    var selection by remember { mutableStateOf(model.selection) }
+    if (active) selection = model.selection
     LazyVerticalGrid(
         columns = GridCells.Fixed(COLUMNS),
         state = state,
