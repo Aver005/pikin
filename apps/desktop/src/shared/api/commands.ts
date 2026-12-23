@@ -37,6 +37,11 @@ export interface Settings {
   leftBehind: { count: number; bytes: number };
   autostart: boolean;
   phones: { id: string; name: string }[];
+  relay: {
+    url: string | null;
+    status: "off" | "connecting" | "online" | "failed";
+    fault: string | null;
+  };
 }
 
 export const commands = {
@@ -45,6 +50,7 @@ export const commands = {
   openItem: (id: string) => invoke<void>("open_item", { id }),
   togglePin: (id: string) => invoke<void>("toggle_pin", { id }),
   dragItem: (id: string) => invoke<void>("drag_item", { id }),
+  sendClipboard: () => invoke<void>("send_clipboard"),
   clearBoard: () => invoke<void>("clear_board"),
   openFolder: () => invoke<void>("open_folder"),
   invite: () => invoke<{ qr: string }>("invite"),
@@ -57,6 +63,7 @@ export const commands = {
   gatherFiles: () => invoke<void>("gather_files"),
   setKeepDays: (days: KeepDays) => invoke<void>("set_keep_days", { days }),
   setAutostart: (on: boolean) => invoke<void>("set_autostart", { on }),
+  setRelay: (relay: { url: string; key: string } | null) => invoke<void>("set_relay", { relay }),
   forgetPhone: (id: string) => invoke<void>("forget_phone", { id }),
   pairPhone: () => invoke<void>("pair_phone"),
 };

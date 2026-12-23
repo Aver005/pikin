@@ -11,6 +11,7 @@ export function useSettings() {
   const refresh = useCallback(() => void commands.settings().then(setSettings), []);
   useEffect(refresh, [refresh]);
   useAppEvent("phone-added", refresh);
+  useAppEvent("relay-changed", refresh);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);

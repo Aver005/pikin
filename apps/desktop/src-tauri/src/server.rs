@@ -1,33 +1,46 @@
 //! Дверь для телефона: TLS со своим сертификатом, дальше ключ из связки.
 
 use std::{
-    io,
+    io::{self, SeekFrom},
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
     sync::Arc,
 };
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Body,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
-    http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+    http::{
+        HeaderMap, StatusCode,
+        header::{AUTHORIZATION, CONTENT_LENGTH},
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
 use axum_server::tls_rustls::RustlsConfig;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::{
+    fs::File,
+    io::{AsyncReadExt, AsyncSeekExt},
+};
+use tokio_util::io::ReaderStream;
 
 use crate::{
     engine::{Engine, addresses},
-    incoming::{FileMeta, ReceiveError, Received},
+    incoming::{FileMeta, ReceiveError, Received, SILENCE},
+    outgoing::Parcel,
+    secret,
+    settings::Phone,
 };
 
 const MAX_LABEL: usize = 80;
 /// Сюда стучатся незнакомцы: больше пары килобайт памяти им не даём.
 const MAX_PAIR_BODY: usize = 4096;
+const HAND_OUT: usize = 256 * 1024;
 
 pub async fn serve(core: Arc<Engine>, listener: TcpListener) -> io::Result<()> {
     let tls =
@@ -48,6 +61,9 @@ pub fn router(core: Arc<Engine>) -> Router {
     Router::new()
         .route("/v1/hello", get(hello))
         .route("/v1/files/{id}", get(progress).put(receive))
+        .route("/v1/relay", get(relay))
+        .route("/v1/outbox", get(outbox))
+        .route("/v1/outbox/{id}", get(hand_out).delete(handed))
         .route_layer(middleware::from_fn_with_state(core.clone(), known_phone))
         .route(
             "/v1/pair",
@@ -71,26 +87,99 @@ async fn from_home(
     }
 }
 
-async fn known_phone(State(core): State<Arc<Engine>>, request: Request, next: Next) -> Response {
+async fn known_phone(
+    State(core): State<Arc<Engine>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let token = request
         .headers()
         .get(AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    if token.is_some_and(|token| core.knows(token)) {
-        next.run(request).await
-    } else {
-        ApiError::Stranger.into_response()
-    }
+    let Some(phone) = token.and_then(|token| core.phone_by(token)) else {
+        return ApiError::Stranger.into_response();
+    };
+    request.extensions_mut().insert(phone);
+    next.run(request).await
 }
 
-async fn hello(State(core): State<Arc<Engine>>) -> impl IntoResponse {
+async fn hello(
+    State(core): State<Arc<Engine>>,
+    Extension(phone): Extension<Phone>,
+) -> impl IntoResponse {
     let settings = core.settings.get();
+    // Отпечаток связки: по нему телефон видит, что адрес сервера пора спросить заново.
+    let relay = settings.relay.as_ref().zip(phone.link.as_ref());
+    let relay = relay.map(|(relay, link)| secret::hash(format!("{} {}", relay.url, link.id)));
     Json(json!({
         "id": settings.device_id,
         "name": settings.name,
         "addresses": addresses(settings.port),
+        "relay": relay,
+        "waiting": core.outgoing.waiting(&phone.id).len(),
     }))
+}
+
+/// Как найти комп вне дома. Ключ шифрования едет только здесь, по домашней сети и под TLS.
+async fn relay(
+    State(core): State<Arc<Engine>>,
+    Extension(phone): Extension<Phone>,
+) -> Result<impl IntoResponse, ApiError> {
+    let relay = core.settings.read(|settings| settings.relay.clone());
+    let (relay, link) = relay.zip(phone.link).ok_or(ApiError::Nothing)?;
+    Ok(Json(json!({
+        "url": relay.url,
+        "link": link.id,
+        "key": link.key,
+        "token": link.phone_token,
+    })))
+}
+
+async fn outbox(
+    State(core): State<Arc<Engine>>,
+    Extension(phone): Extension<Phone>,
+) -> impl IntoResponse {
+    let parcels = core.outgoing.waiting(&phone.id);
+    Json(json!(
+        parcels.iter().map(Parcel::notice).collect::<Vec<_>>()
+    ))
+}
+
+async fn hand_out(
+    State(core): State<Arc<Engine>>,
+    Extension(phone): Extension<Phone>,
+    Path(id): Path<String>,
+    Query(Offset { offset }): Query<Offset>,
+) -> Result<Response, ApiError> {
+    let parcel = core
+        .outgoing
+        .find(&phone.id, &id)
+        .ok_or(ApiError::Nothing)?;
+    let mut file = File::open(&parcel.path)
+        .await
+        .map_err(|_| ApiError::Nothing)?;
+    let offset = offset.min(parcel.size);
+    file.seek(SeekFrom::Start(offset))
+        .await
+        .map_err(|_| ApiError::Nothing)?;
+    // Файл могут дописывать прямо сейчас: отдаём ровно обещанное.
+    let left = parcel.size - offset;
+    let stream = ReaderStream::with_capacity(file.take(left), HAND_OUT);
+    let stream = stream.inspect(move |_| core.outgoing.touch(&id));
+    Ok(([(CONTENT_LENGTH, left)], Body::from_stream(stream)).into_response())
+}
+
+async fn handed(
+    State(core): State<Arc<Engine>>,
+    Extension(phone): Extension<Phone>,
+    Path(id): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    core.outgoing
+        .find(&phone.id, &id)
+        .ok_or(ApiError::Nothing)?;
+    core.delivered(&phone, &id).map_err(ReceiveError::Disk)?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]
@@ -158,7 +247,7 @@ async fn receive(
     }
     let incoming = core.incoming();
     match incoming
-        .append(&id, &meta, offset, body.into_data_stream())
+        .append(&id, &meta, offset, SILENCE, body.into_data_stream())
         .await?
     {
         Received::Partly(received) => Ok(Json(Progress {
@@ -186,6 +275,7 @@ enum ApiError {
     Stranger,
     OldCode,
     BadMeta,
+    Nothing,
     Receive(ReceiveError),
 }
 
@@ -200,6 +290,7 @@ impl IntoResponse for ApiError {
         let (status, code) = match &self {
             Self::Stranger => (StatusCode::UNAUTHORIZED, "stranger"),
             Self::OldCode => (StatusCode::FORBIDDEN, "old_code"),
+            Self::Nothing => (StatusCode::NOT_FOUND, "nothing"),
             Self::BadMeta => (StatusCode::BAD_REQUEST, "bad_meta"),
             Self::Receive(error) => match error {
                 ReceiveError::BadId => (StatusCode::BAD_REQUEST, "bad_id"),
@@ -362,6 +453,68 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].name, "Котик.jpg");
         assert_eq!(home.alone.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test]
+    async fn phone_takes_what_waits_for_it() {
+        let home = Home::new();
+        let key = home.pair().await;
+        let phone = home.core.receiver().unwrap();
+        let file = home._dir.path().join("отчёт.pdf");
+        std::fs::write(&file, "0123456789").unwrap();
+        home.core.outgoing.add_file(&phone.id, &file).unwrap();
+
+        let (_, hello) = home
+            .call(Method::GET, "/v1/hello", &[key.clone()], "")
+            .await;
+        assert_eq!(
+            (&hello["waiting"], &hello["relay"]),
+            (&json!(1), &Value::Null)
+        );
+        let (_, list) = home
+            .call(Method::GET, "/v1/outbox", &[key.clone()], "")
+            .await;
+        assert_eq!(
+            (&list[0]["name"], &list[0]["size"]),
+            (&json!("отчёт.pdf"), &json!(10))
+        );
+        let path = format!("/v1/outbox/{}", list[0]["id"].as_str().unwrap());
+        // Хвост «89» — это ещё и правильный JSON, поэтому читается тем же помощником.
+        let (_, tail) = home
+            .call(Method::GET, &format!("{path}?offset=8"), &[key.clone()], "")
+            .await;
+        assert_eq!(tail, json!(89));
+        assert!(
+            home.core
+                .outgoing
+                .is_moving(list[0]["id"].as_str().unwrap(), SILENCE)
+        );
+        home.call(Method::DELETE, &path, &[key.clone()], "").await;
+        let (gone, _) = home.call(Method::GET, &path, &[key], "").await;
+        assert_eq!(gone, StatusCode::NOT_FOUND);
+        assert!(file.exists());
+    }
+
+    #[tokio::test]
+    async fn relay_address_is_told_only_when_there_is_one() {
+        let home = Home::new();
+        let key = home.pair().await;
+        let (none, _) = home
+            .call(Method::GET, "/v1/relay", &[key.clone()], "")
+            .await;
+        assert_eq!(none, StatusCode::NOT_FOUND);
+        let settings = crate::relay::RelaySettings {
+            url: "https://r".into(),
+            key: "секрет".into(),
+        };
+        home.core.set_relay(Some(settings)).unwrap();
+        home.core.links().unwrap();
+        let (_, relay) = home.call(Method::GET, "/v1/relay", &[key], "").await;
+        assert_eq!(relay["url"], "https://r");
+        assert!(
+            !relay.to_string().contains("секрет"),
+            "ключ сервера телефону не нужен"
+        );
     }
 
     #[tokio::test]

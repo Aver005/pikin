@@ -5,18 +5,22 @@ use std::{
     io::{self, Read},
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use tauri::Url;
+use tokio::sync::Notify;
 
 use crate::{
     board::{Board, Item, Kind, now_ms},
+    courier::Status,
     identity::Identity,
     incoming::{FileMeta, Incoming},
     json_file::JsonFile,
     ledger::Ledger,
+    outgoing::{Outgoing, Parcel},
     pairing::Pairing,
+    relay::{Link, RelaySettings},
     secret,
     settings::{Phone, Settings},
 };
@@ -28,6 +32,18 @@ pub enum Event {
     /// Прилетел одиночный файл: его кладём в буфер обмена.
     ArrivedAlone(Item),
     PhoneAdded,
+    /// Что происходит с отправкой на телефон: этап, имя телефона, сколько файлов.
+    Outgoing(Stage, String, usize),
+    RelayChanged,
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Stage {
+    Flying,
+    Landed,
+    /// Телефон не нашёлся дома, посылка ждёт его на сервере.
+    Stored,
 }
 
 pub struct Engine {
@@ -37,6 +53,11 @@ pub struct Engine {
     pub ledger: Ledger,
     incoming: RwLock<Arc<Incoming>>,
     pub pairing: Pairing,
+    pub outgoing: Outgoing,
+    pub outgoing_added: Notify,
+    pub relay_changed: Notify,
+    relay_status: Mutex<Status>,
+    last_seen: Mutex<Option<String>>,
     emit: Box<dyn Fn(Event) + Send + Sync>,
 }
 
@@ -62,6 +83,11 @@ impl Engine {
             board: Board::open(data.join("board.json"))?,
             identity: Identity::open(data)?,
             pairing: Pairing::default(),
+            outgoing: Outgoing::open(data)?,
+            outgoing_added: Notify::new(),
+            relay_changed: Notify::new(),
+            relay_status: Mutex::new(Status::Off),
+            last_seen: Mutex::default(),
             settings,
             emit: Box::new(emit),
         })
@@ -102,7 +128,9 @@ impl Engine {
 
     pub fn forget_phone(&self, id: &str) -> io::Result<()> {
         self.settings
-            .update(|settings| settings.phones.retain(|phone| phone.id != id))
+            .update(|settings| settings.phones.retain(|phone| phone.id != id))?;
+        self.relay_changed.notify_one();
+        Ok(())
     }
 
     /// Ссылка для QR: где искать комп, какому сертификату верить и одноразовый код.
@@ -126,6 +154,7 @@ impl Engine {
             id,
             name,
             token_hash: secret::hash(&token),
+            link: None,
         };
         let paired = self.pairing.redeem(code, || {
             self.settings.update(|settings| {
@@ -136,14 +165,103 @@ impl Engine {
         if paired.is_none() {
             return Ok(None);
         }
+        self.relay_changed.notify_one();
         (self.emit)(Event::PhoneAdded);
         Ok(Some(token))
     }
 
-    pub fn knows(&self, token: &str) -> bool {
+    /// Телефон, которому принадлежит этот ключ.
+    pub fn phone_by(&self, token: &str) -> Option<Phone> {
         let hash = secret::hash(token);
-        self.settings
-            .read(|settings| settings.phones.iter().any(|phone| phone.token_hash == hash))
+        let phone = self.settings.read(|settings| {
+            settings
+                .phones
+                .iter()
+                .find(|phone| phone.token_hash == hash)
+                .cloned()
+        });
+        if let Some(phone) = &phone {
+            *self.last_seen.lock().unwrap() = Some(phone.id.clone());
+        }
+        phone
+    }
+
+    /// Кому слать с доски: тому, кто был на связи последним.
+    pub fn receiver(&self) -> Option<Phone> {
+        let last = self.last_seen.lock().unwrap().clone();
+        self.settings.read(|settings| {
+            let seen = settings
+                .phones
+                .iter()
+                .find(|phone| Some(&phone.id) == last.as_ref());
+            seen.or(settings.phones.last()).cloned()
+        })
+    }
+
+    /// Сервер и связки со всеми телефонами. Кому связки не хватает, тому заводим.
+    pub fn links(&self) -> io::Result<Option<(RelaySettings, Vec<(String, Link)>)>> {
+        if self
+            .settings
+            .read(|settings| settings.phones.iter().any(|phone| phone.link.is_none()))
+        {
+            self.settings.update(|settings| {
+                for phone in &mut settings.phones {
+                    phone.link.get_or_insert_with(Link::fresh);
+                }
+            })?;
+        }
+        Ok(self.settings.read(|settings| {
+            let links = settings.phones.iter();
+            let links = links.filter_map(|phone| Some((phone.id.clone(), phone.link.clone()?)));
+            Some((settings.relay.clone()?, links.collect()))
+        }))
+    }
+
+    pub fn set_relay(&self, relay: Option<RelaySettings>) -> io::Result<()> {
+        self.settings.update(|settings| settings.relay = relay)?;
+        self.relay_changed.notify_one();
+        Ok(())
+    }
+
+    pub fn relay_status(&self) -> Status {
+        self.relay_status.lock().unwrap().clone()
+    }
+
+    pub fn set_relay_status(&self, status: Status) {
+        let old = std::mem::replace(&mut *self.relay_status.lock().unwrap(), status.clone());
+        if old != status {
+            (self.emit)(Event::RelayChanged);
+        }
+    }
+
+    /// Поставили посылку в очередь на телефон.
+    pub fn sending(&self, phone: &Phone, count: usize) {
+        self.outgoing_added.notify_one();
+        (self.emit)(Event::Outgoing(Stage::Flying, phone.name.clone(), count));
+    }
+
+    /// Телефон забрал файл сам.
+    pub fn delivered(&self, phone: &Phone, id: &str) -> io::Result<()> {
+        self.outgoing.finish(id)?;
+        if self.outgoing.waiting(&phone.id).is_empty() {
+            (self.emit)(Event::Outgoing(Stage::Landed, phone.name.clone(), 0));
+        }
+        Ok(())
+    }
+
+    /// Файл теперь ждёт телефон на сервере.
+    pub fn handed_over(&self, parcel: &Parcel) {
+        if let Err(error) = self.outgoing.finish(&parcel.id) {
+            eprintln!("очередь на телефон: {error}");
+        }
+        let left = self.outgoing.waiting(&parcel.phone).len();
+        let phones = self.settings.read(|settings| settings.phones.clone());
+        if let Some(phone) = phones
+            .into_iter()
+            .find(|phone| phone.id == parcel.phone && left == 0)
+        {
+            (self.emit)(Event::Outgoing(Stage::Stored, phone.name, 0));
+        }
     }
 
     pub fn arrived(&self, id: &str, meta: &FileMeta, path: PathBuf, ours: bool) -> io::Result<()> {

@@ -5,6 +5,7 @@ import { HotkeySection } from "./hotkey-section";
 import { KeepSection } from "./keep-section";
 import { NameSection } from "./name-section";
 import { PhonesSection } from "./phones-section";
+import { RelaySection } from "./relay-section";
 import { Switch } from "./switch";
 import { useSettings } from "./use-settings";
 
@@ -39,6 +40,11 @@ export function SettingsPage() {
         phones={settings.phones}
         onAdd={() => run(commands.pairPhone)}
         onForget={(id) => run(() => commands.forgetPhone(id))}
+      />
+      <RelaySection
+        relay={settings.relay}
+        busy={busy}
+        onChange={(relay) => run(() => commands.setRelay(relay))}
       />
       <Switch
         label="Запускать вместе с Windows"

@@ -1,6 +1,6 @@
 [package]
 name = "pikin"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 
 [lib]
@@ -17,18 +17,29 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["fs", "io-util", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = [
+  "fs",
+  "io-util",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
 futures-util = "0.3"
 axum = "0.8"
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+tokio-util = { version = "0.7", features = ["io"] }
 sha2 = "0.10"
 rand = "0.9"
 base64 = "0.22"
 if-addrs = "0.14"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+image = { version = "0.25", default-features = false, features = ["bmp", "jpeg", "png", "webp"] }
 thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]

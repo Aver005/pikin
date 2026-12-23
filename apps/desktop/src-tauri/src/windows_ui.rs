@@ -10,11 +10,11 @@ use std::{
 };
 
 use tauri::{
-    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent, async_runtime,
+    AppHandle, DragDropEvent, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, async_runtime,
 };
 
-use crate::{desktop_pin, engine::Engine, settings::BoardRect};
+use crate::{commands, desktop_pin, engine::Engine, settings::BoardRect};
 
 pub const BOARD: &str = "board";
 pub const PAIR: &str = "pair";
@@ -55,6 +55,9 @@ pub fn open_board(app: &AppHandle) -> tauri::Result<()> {
     // Проводник перезапустился и забрал доску с собой: ставим её заново.
     let app = app.clone();
     window.on_window_event(move |event| {
+        if let WindowEvent::DragDrop(drop) = event {
+            on_drop(&app, drop);
+        }
         if matches!(event, WindowEvent::Destroyed) {
             let app = app.clone();
             async_runtime::spawn(async move {
@@ -69,6 +72,20 @@ pub fn open_board(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Файлы бросили на доску: они летят на телефон.
+fn on_drop(app: &AppHandle, event: &DragDropEvent) {
+    let hovering = match event {
+        DragDropEvent::Enter { paths, .. } => !paths.is_empty(),
+        DragDropEvent::Over { .. } => return,
+        DragDropEvent::Drop { paths, .. } => {
+            commands::send_files(app, paths);
+            false
+        }
+        _ => false,
+    };
+    let _ = app.emit("board-hover", hovering);
 }
 
 pub fn open_pair(app: &AppHandle) -> tauri::Result<()> {
@@ -99,12 +116,17 @@ pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     }
     page(app, SETTINGS)
         .title("Pikin: настройки")
-        .inner_size(480.0, 690.0)
+        .inner_size(480.0, 760.0)
         .resizable(false)
         .maximizable(false)
         .center()
         .build()
         .map(drop)
+}
+
+fn on_main_monitor(app: &AppHandle, board: &WebviewWindow) -> tauri::Result<bool> {
+    let place = |monitor: Option<Monitor>| monitor.map(|monitor| *monitor.position());
+    Ok(place(board.current_monitor()?) == place(app.primary_monitor()?))
 }
 
 /// Поднята ли доска над окнами.
@@ -134,11 +156,12 @@ pub fn peek(app: &AppHandle, up: bool) -> tauri::Result<()> {
     app.emit("board-peek", up)
 }
 
-/// Сообщает доске о новых файлах. Пустая доска прозрачна и для мыши: под ней могут быть ярлыки.
+/// Сообщает доске о новых файлах. Пустая доска на главном мониторе прозрачна и для мыши.
 pub fn refresh_board(app: &AppHandle) -> tauri::Result<()> {
     if let Some(board) = app.get_webview_window(BOARD) {
         let empty = app.state::<Arc<Engine>>().board.items().is_empty();
-        board.set_ignore_cursor_events(empty)?;
+        // На главном мониторе под пустой доской могут быть ярлыки, на другом пусть ловит файлы.
+        board.set_ignore_cursor_events(empty && on_main_monitor(app, &board)?)?;
     }
     app.emit("board-changed", ())
 }

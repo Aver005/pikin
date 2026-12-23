@@ -1,15 +1,20 @@
-import { FolderOpenIcon, Trash2Icon, type LucideIcon } from "lucide-react";
+import { FolderOpenIcon, SmartphoneIcon, Trash2Icon, type LucideIcon } from "lucide-react";
 
 interface BoardToolsProps {
+  filled: boolean;
+  onSendClipboard: () => void;
   onFolder: () => void;
   onClear: () => void;
 }
 
-export function BoardTools({ onFolder, onClear }: BoardToolsProps) {
+export function BoardTools({ filled, onSendClipboard, onFolder, onClear }: BoardToolsProps) {
   return (
     <div className="ml-auto flex rounded-xl bg-raised opacity-0 shadow-lg shadow-black/40 transition-opacity duration-200 group-hover/board:opacity-100 focus-within:opacity-100">
+      <Tool icon={SmartphoneIcon} label="Отправить буфер на телефон" onClick={onSendClipboard} />
       <Tool icon={FolderOpenIcon} label="Открыть папку" onClick={onFolder} />
-      <Tool icon={Trash2Icon} label="Очистить доску, файлы останутся" onClick={onClear} />
+      {filled && (
+        <Tool icon={Trash2Icon} label="Очистить доску, файлы останутся" onClick={onClear} />
+      )}
     </div>
   );
 }

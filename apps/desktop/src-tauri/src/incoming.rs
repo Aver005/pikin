@@ -18,7 +18,7 @@ use crate::{file_name, secret};
 
 const STALE_PART: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Телефон ушёл из сети молча: отпускаем файл, чтобы он мог продолжить новым подключением.
-const SILENCE: Duration = Duration::from_secs(10);
+pub const SILENCE: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -109,6 +109,7 @@ impl Incoming {
         id: &str,
         meta: &FileMeta,
         offset: u64,
+        silence: Duration,
         mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
     ) -> Result<Received, ReceiveError> {
         let part = self.part(id)?;
@@ -127,7 +128,7 @@ impl Incoming {
             .open(&part)
             .await?;
         let mut broken = false;
-        while let Some(chunk) = timeout(SILENCE, body.next()).await.unwrap_or_else(|_| {
+        while let Some(chunk) = timeout(silence, body.next()).await.unwrap_or_else(|_| {
             broken = true;
             None
         }) {
@@ -293,7 +294,7 @@ mod tests {
 
     async fn whole(incoming: &Incoming, id: &str, name: &str, text: &'static str) -> PathBuf {
         match incoming
-            .append(id, &meta(name, text.len() as u64), 0, body(text))
+            .append(id, &meta(name, text.len() as u64), 0, SILENCE, body(text))
             .await
             .unwrap()
         {
@@ -307,16 +308,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let incoming = Incoming::open(dir.path().into()).unwrap();
         let meta = meta("a.jpg", 10);
-        let first = incoming.append(ID, &meta, 0, body("hello")).await.unwrap();
+        let first = incoming
+            .append(ID, &meta, 0, SILENCE, body("hello"))
+            .await
+            .unwrap();
         assert!(matches!(first, Received::Partly(5)));
         assert!(!dir.path().join("a.jpg").exists());
         assert_eq!(incoming.received(ID).unwrap(), 5);
 
-        let repeat = incoming.append(ID, &meta, 0, body("hello")).await;
+        let repeat = incoming.append(ID, &meta, 0, SILENCE, body("hello")).await;
         assert!(matches!(repeat, Err(ReceiveError::WrongOffset(5))));
 
-        let Received::Whole { path, .. } =
-            incoming.append(ID, &meta, 5, body("world")).await.unwrap()
+        let Received::Whole { path, .. } = incoming
+            .append(ID, &meta, 5, SILENCE, body("world"))
+            .await
+            .unwrap()
         else {
             panic!("файл не собрался")
         };
@@ -333,7 +339,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let incoming = Incoming::open(dir.path().into()).unwrap();
         let torn = stream::iter([Ok(Bytes::from_static(b"abc")), Err("обрыв")]);
-        let result = incoming.append(ID, &meta("a.jpg", 6), 0, torn).await;
+        let result = incoming
+            .append(ID, &meta("a.jpg", 6), 0, SILENCE, torn)
+            .await;
         assert!(matches!(result, Err(ReceiveError::Broken)));
         assert_eq!(incoming.received(ID).unwrap(), 3);
     }
@@ -343,7 +351,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let incoming = Incoming::open(dir.path().into()).unwrap();
         let result = incoming
-            .append(ID, &meta("a.jpg", 3), 0, body("abcdef"))
+            .append(ID, &meta("a.jpg", 3), 0, SILENCE, body("abcdef"))
             .await;
         assert!(matches!(result, Err(ReceiveError::WrongSize)));
         assert_eq!(incoming.received(ID).unwrap(), 0);
@@ -369,7 +377,10 @@ mod tests {
             taken_at: Some(u64::MAX),
             ..meta("a.jpg", 3)
         };
-        let result = incoming.append(ID, &meta, 0, body("abc")).await.unwrap();
+        let result = incoming
+            .append(ID, &meta, 0, SILENCE, body("abc"))
+            .await
+            .unwrap();
         assert!(matches!(result, Received::Whole { path, .. } if path.exists()));
     }
 
@@ -383,7 +394,13 @@ mod tests {
                 tokio::spawn(async move {
                     let body = stream::iter([Ok::<_, Infallible>(Bytes::from(vec![n; 9]))]);
                     incoming
-                        .append(&format!("transfer-{n}"), &meta("a.jpg", 9), 0, body)
+                        .append(
+                            &format!("transfer-{n}"),
+                            &meta("a.jpg", 9),
+                            0,
+                            SILENCE,
+                            body,
+                        )
                         .await
                 })
             })

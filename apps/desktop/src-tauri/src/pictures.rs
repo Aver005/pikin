@@ -1,11 +1,20 @@
 //! Превью и буфер обмена средствами Windows: она сама умеет видео, HEIC и поворот снимка.
 
 use std::{
-    ffi::OsStr, fs, io, mem::size_of, os::windows::ffi::OsStrExt, path::Path, thread,
+    ffi::{OsStr, OsString},
+    fs,
+    io::{self, Cursor},
+    mem::size_of,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::{Path, PathBuf},
+    thread,
     time::Duration,
 };
 
-use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
+use image::{
+    DynamicImage, ImageDecoder, ImageFormat, ImageReader, RgbImage,
+    codecs::{bmp::BmpDecoder, jpeg::JpegEncoder},
+};
 use windows::{
     Win32::{
         Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, SIZE},
@@ -15,12 +24,15 @@ use windows::{
         },
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
-            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            DataExchange::{
+                CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+            },
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
             Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, CLIPBOARD_FORMAT},
         },
         UI::Shell::{
-            DROPFILES, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+            DROPFILES, DragQueryFileW, HDROP, IShellItemImageFactory, SHCreateItemFromParsingName,
+            SIIGBF_BIGGERSIZEOK,
         },
     },
     core::HSTRING,
@@ -138,6 +150,70 @@ pub fn copy(item: &Item, owner: isize, wanted: impl Fn() -> bool) -> io::Result<
     }
     put(CF_HDROP, &files)?;
     Ok(true)
+}
+
+pub enum Clip {
+    Files(Vec<PathBuf>),
+    Text(String),
+    /// Снимок экрана и прочее без своего файла, уже в PNG.
+    Picture(Vec<u8>),
+}
+
+/// Что сейчас в буфере. `None` — пусто или непонятное.
+pub fn read_clipboard(owner: isize) -> io::Result<Option<Clip>> {
+    let open = Clipboard::open(HWND(owner as _))?;
+    if let Some(drop) = clip_data(CF_HDROP) {
+        return Ok(Some(Clip::Files(unsafe { dropped_files(HDROP(drop.0)) })));
+    }
+    if let Some(text) = clip_data(CF_UNICODETEXT).map(clip_bytes) {
+        let units = text
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        let text =
+            String::from_utf16_lossy(&units.take_while(|&unit| unit != 0).collect::<Vec<_>>());
+        return Ok((!text.trim().is_empty()).then_some(Clip::Text(text)));
+    }
+    let Some(dib) = clip_data(CF_DIB).map(clip_bytes) else {
+        return Ok(None);
+    };
+    // Разбор большой картинки долгий, буфер на это время держать нельзя.
+    drop(open);
+    let picture =
+        BmpDecoder::new_without_file_header(Cursor::new(dib)).map_err(io::Error::other)?;
+    let picture = DynamicImage::from_decoder(picture).map_err(io::Error::other)?;
+    let mut png = Cursor::new(Vec::new());
+    picture
+        .to_rgb8()
+        .write_to(&mut png, ImageFormat::Png)
+        .map_err(io::Error::other)?;
+    Ok(Some(Clip::Picture(png.into_inner())))
+}
+
+fn clip_data(format: CLIPBOARD_FORMAT) -> Option<HANDLE> {
+    unsafe { GetClipboardData(format.0.into()) }.ok()
+}
+
+fn clip_bytes(data: HANDLE) -> Vec<u8> {
+    unsafe {
+        let memory = HGLOBAL(data.0);
+        let source = GlobalLock(memory).cast::<u8>();
+        if source.is_null() {
+            return Vec::new();
+        }
+        let bytes = std::slice::from_raw_parts(source, GlobalSize(memory)).to_vec();
+        let _ = GlobalUnlock(memory);
+        bytes
+    }
+}
+
+unsafe fn dropped_files(drop: HDROP) -> Vec<PathBuf> {
+    let count = unsafe { DragQueryFileW(drop, u32::MAX, None) };
+    let path = |index| {
+        let mut name = vec![0; unsafe { DragQueryFileW(drop, index, None) } as usize + 1];
+        let size = unsafe { DragQueryFileW(drop, index, Some(&mut name)) } as usize;
+        PathBuf::from(OsString::from_wide(&name[..size]))
+    };
+    (0..count).map(path).collect()
 }
 
 fn dib(path: &Path) -> io::Result<Vec<u8>> {

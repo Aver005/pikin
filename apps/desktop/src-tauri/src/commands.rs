@@ -13,14 +13,17 @@ use std::{
 
 use qrcode::{EcLevel, QrCode, render::svg};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, State, WebviewWindow, async_runtime};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
 use tauri_plugin_autostart::ManagerExt;
 
 use crate::{
     board::Item,
+    courier::{self, Status},
     engine::Engine,
-    explorer, hotkey, pictures,
-    settings::BoardRect,
+    explorer, hotkey,
+    pictures::{self, Clip},
+    relay::{self, RelaySettings},
+    settings::{BoardRect, Phone},
     windows_ui::{self, BOARD},
 };
 
@@ -81,6 +84,78 @@ pub fn set_name(engine: Shared, name: String) -> Reply<()> {
         .settings
         .update(|settings| settings.name = name)
         .map_err(tell)
+}
+
+/// Проверяем сразу: неверный ключ должен быть виден здесь, а не потом в метро.
+#[tauri::command]
+pub async fn set_relay(engine: Shared<'_>, relay: Option<RelaySettings>) -> Reply<()> {
+    let relay = match relay {
+        Some(RelaySettings { url, key }) => {
+            let relay = RelaySettings {
+                url: relay::clean_url(&url)?,
+                key: key.trim().into(),
+            };
+            courier::try_out(&relay).await.map_err(tell)?;
+            Some(relay)
+        }
+        None => None,
+    };
+    engine.set_relay(relay).map_err(tell)
+}
+
+/// Отправляет на телефон то, что сейчас в буфере: текст, файлы или снимок экрана.
+#[tauri::command]
+pub async fn send_clipboard(app: AppHandle, engine: Shared<'_>) -> Reply<()> {
+    let phone = engine.receiver().ok_or("сначала подключи телефон")?;
+    let board = app.get_webview_window(BOARD).ok_or("доски нет")?;
+    let owner = board.hwnd().map_err(tell)?.0 as isize;
+    let engine = engine.inner().clone();
+    blocking(move || {
+        let count = match pictures::read_clipboard(owner)? {
+            Some(Clip::Files(paths)) => queue_files(&engine, &phone, &paths)?,
+            Some(Clip::Text(text)) => {
+                engine
+                    .outgoing
+                    .add_draft(&phone.id, "Текст.txt", text.as_bytes(), true)?;
+                1
+            }
+            Some(Clip::Picture(png)) => {
+                engine
+                    .outgoing
+                    .add_draft(&phone.id, "Снимок с компа.png", &png, false)?;
+                1
+            }
+            None => return Err(io::Error::other("в буфере пусто")),
+        };
+        engine.sending(&phone, count);
+        Ok(())
+    })
+    .await
+}
+
+pub fn send_files(app: &AppHandle, paths: &[PathBuf]) {
+    let engine = app.state::<Arc<Engine>>();
+    let sent = match engine.receiver() {
+        Some(phone) => queue_files(&engine, &phone, paths)
+            .map(|count| engine.sending(&phone, count))
+            .map_err(tell),
+        None => Err("сначала подключи телефон".to_owned()),
+    };
+    if let Err(error) = sent {
+        let _ = app.emit("outgoing-failed", error);
+    }
+}
+
+/// Берёт всё, что можно. Папка среди файлов остальным не мешает.
+fn queue_files(engine: &Engine, phone: &Phone, paths: &[PathBuf]) -> io::Result<usize> {
+    let results = paths
+        .iter()
+        .map(|path| engine.outgoing.add_file(&phone.id, path));
+    let (added, refused): (Vec<_>, Vec<_>) = results.partition(Result::is_ok);
+    match refused.into_iter().next() {
+        Some(Err(error)) if added.is_empty() => Err(error),
+        _ => Ok(added.len()),
+    }
 }
 
 #[tauri::command]
@@ -144,6 +219,31 @@ pub struct SettingsView {
     left_behind: LeftBehind,
     autostart: bool,
     phones: Vec<PhoneView>,
+    relay: RelayView,
+}
+
+#[derive(Serialize)]
+struct RelayView {
+    url: Option<String>,
+    status: &'static str,
+    /// Почему не вышло, словами.
+    fault: Option<String>,
+}
+
+impl RelayView {
+    fn of(settings: Option<&RelaySettings>, status: Status) -> Self {
+        let (status, fault) = match status {
+            Status::Off => ("off", None),
+            Status::Connecting => ("connecting", None),
+            Status::Online => ("online", None),
+            Status::Failed(fault) => ("failed", Some(fault)),
+        };
+        Self {
+            url: settings.map(|relay| relay.url.clone()),
+            status,
+            fault,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -163,6 +263,7 @@ pub fn settings_view(app: AppHandle, engine: Shared) -> SettingsView {
     let (settings, folder) = (engine.settings.get(), engine.folder());
     let left = engine.ledger.outside(&folder);
     SettingsView {
+        relay: RelayView::of(settings.relay.as_ref(), engine.relay_status()),
         name: settings.name,
         hotkey: settings.hotkey,
         missing_folder: (settings.folder != folder).then_some(settings.folder),

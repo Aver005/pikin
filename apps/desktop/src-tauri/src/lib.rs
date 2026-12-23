@@ -1,5 +1,6 @@
 mod board;
 mod commands;
+mod courier;
 mod desktop_pin;
 mod engine;
 mod explorer;
@@ -9,8 +10,11 @@ mod identity;
 mod incoming;
 mod json_file;
 mod ledger;
+mod outgoing;
 mod pairing;
 mod pictures;
+mod relay;
+mod seal;
 mod secret;
 mod server;
 mod settings;
@@ -58,6 +62,8 @@ pub fn run() {
             commands::drag_item,
             commands::set_name,
             commands::set_hotkey,
+            commands::set_relay,
+            commands::send_clipboard,
             commands::open_folder,
             commands::invite,
             commands::place_board,
@@ -137,6 +143,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     if first_run {
         windows_ui::open_pair(app)?;
     }
+    async_runtime::spawn(courier::run(app.state::<Arc<Engine>>().inner().clone()));
     async_runtime::spawn(tidy(app.clone()));
     Ok(())
 }
@@ -145,6 +152,13 @@ fn react(app: &AppHandle, event: Event) {
     match event {
         Event::BoardChanged => drop(windows_ui::refresh_board(app)),
         Event::PhoneAdded => drop(app.emit("phone-added", ())),
+        Event::RelayChanged => drop(app.emit("relay-changed", ())),
+        Event::Outgoing(stage, phone, count) => {
+            drop(app.emit(
+                "outgoing",
+                serde_json::json!({ "stage": stage, "phone": phone, "count": count }),
+            ));
+        }
         Event::ArrivedAlone(item) => {
             let app = app.clone();
             async_runtime::spawn(async move {
@@ -169,6 +183,12 @@ async fn tidy(app: AppHandle) {
         }
         if let Ok(cache) = app.path().app_cache_dir() {
             thumbs::sweep(&cache.join("thumbs"), &engine.board);
+        }
+        let phones = engine
+            .settings
+            .read(|s| s.phones.iter().map(|p| p.id.clone()).collect::<Vec<_>>());
+        if let Err(error) = engine.outgoing.sweep(&phones) {
+            eprintln!("уборка очереди: {error}");
         }
         let folder = engine.clone();
         // Корзина Windows бывает медленной, поэтому не в общем потоке.

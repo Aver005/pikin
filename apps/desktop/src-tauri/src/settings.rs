@@ -2,7 +2,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::secret;
+use crate::{
+    relay::{Link, RelaySettings},
+    secret,
+};
 
 pub const DEFAULT_PORT: u16 = 47800;
 
@@ -21,6 +24,8 @@ pub struct Settings {
     /// Сочетание, поднимающее доску над окнами.
     #[serde(default = "default_hotkey")]
     pub hotkey: Option<String>,
+    #[serde(default)]
+    pub relay: Option<RelaySettings>,
 }
 
 // Win+V и соседние заняты самой Windows, Ctrl+Shift+Space — редакторами кода.
@@ -44,6 +49,9 @@ pub struct Phone {
     pub id: String,
     pub name: String,
     pub token_hash: String,
+    /// Связка на сервере. Появляется, когда сервер задан.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
 }
 
 impl Settings {
@@ -57,6 +65,7 @@ impl Settings {
             phones: Vec::new(),
             keep_days: None,
             hotkey: default_hotkey(),
+            relay: None,
         }
     }
 }

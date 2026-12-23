@@ -6,4 +6,4 @@ export {
   type Rect,
   type Settings,
 } from "./commands";
-export { useAppEvent } from "./use-app-event";
+export { useAppEvent, type Outgoing } from "./use-app-event";

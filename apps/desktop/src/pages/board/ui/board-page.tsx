@@ -2,14 +2,18 @@ import { commands } from "@/shared/api";
 
 import { useBoard } from "../lib/use-board";
 import { useFilter } from "../lib/use-filter";
+import { useOutgoing } from "../lib/use-outgoing";
 import { BoardCell } from "./board-cell";
 import { BoardFilter } from "./board-filter";
 import { BoardTools } from "./board-tools";
+import { DropHint } from "./drop-hint";
+import { FlightNote } from "./flight-note";
 
 export function BoardPage() {
   const { items, note, peeking, copy } = useBoard();
   const { current, shown, filters, choose, hasNews } = useFilter(items);
-  const solid = items.length > 0 || peeking;
+  const { hovering, flight, sendClipboard } = useOutgoing();
+  const solid = items.length > 0 || peeking || hovering;
 
   return (
     <main
@@ -43,12 +47,19 @@ export function BoardPage() {
           ))}
         </ul>
       )}
-      {items.length > 0 && (
+      {!flight && (
         <div className="absolute inset-x-2 bottom-2 flex flex-wrap items-end justify-between gap-1.5">
           <BoardFilter filters={filters} active={current.id} hasNews={hasNews} onChoose={choose} />
-          <BoardTools onFolder={commands.openFolder} onClear={commands.clearBoard} />
+          <BoardTools
+            filled={items.length > 0}
+            onSendClipboard={sendClipboard}
+            onFolder={commands.openFolder}
+            onClear={commands.clearBoard}
+          />
         </div>
       )}
+      {flight && <FlightNote flight={flight} />}
+      {hovering && <DropHint />}
     </main>
   );
 }
