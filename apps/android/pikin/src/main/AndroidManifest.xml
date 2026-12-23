@@ -9,6 +9,8 @@
     <!-- Проводник по всей памяти. Google Play такое почти не пропускает, но мы ставимся мимо него. -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.RUN_USER_INITIATED_JOBS" />
 
     <application>
@@ -68,6 +70,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/pikin_docs" />
         </provider>
+
+        <service
+            android:name=".receive.ReceiveService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".receive.PushService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
 
         <service
             android:name=".send.SendJob"

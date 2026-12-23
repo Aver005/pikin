@@ -13,8 +13,8 @@ android {
         applicationId = "ru.kiviuly.pikin"
         minSdk = 34
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.0"
+        versionCode = 5
+        versionName = "0.4.0"
     }
     // Постоянный ключ: новую сборку можно ставить поверх, связка с компом не теряется.
     signingConfigs.getByName("debug") { storeFile = rootProject.file("keystore/debug.keystore") }

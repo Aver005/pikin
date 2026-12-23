@@ -1,5 +1,6 @@
 package ru.kiviuly.pikin.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -43,6 +45,7 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit, onAllowFiles: () -> U
     val paired by model.computers.collectAsStateWithLifecycle()
     val sending by model.sending.collectAsStateWithLifecycle()
     val library = model.library
+    val context = LocalContext.current
 
     val mode = model.mode
     val media = mode == Mode.Media
@@ -56,7 +59,11 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit, onAllowFiles: () -> U
         }
     }
     LaunchedEffect(sending) {
-        if (sending is Sending.Landed) { delay(LANDED_MS); model.landedSeen() }
+        val landed = sending as? Sending.Landed ?: return@LaunchedEffect
+        // Дома всё видно на компе. А про сервер человеку больше сказать некому.
+        if (landed.stored) Toast.makeText(context, "Отдал серверу, комп заберёт", Toast.LENGTH_SHORT).show()
+        delay(LANDED_MS)
+        model.landedSeen()
     }
 
     Box(Modifier.fillMaxSize().background(Look.Ground)) {
@@ -102,7 +109,7 @@ private fun ComputerTitle(paired: Paired, model: GalleryModel, onScan: () -> Uni
             Arrangement.spacedBy(6.dp),
             Alignment.CenterVertically,
         ) {
-            val silent = chosen != null && (model.presence[chosen.id] ?: Presence.Online) != Presence.Online
+            val silent = chosen != null && model.presence[chosen.id]?.isReachable == false
             Text(
                 chosen?.name ?: "Подключить комп",
                 Modifier.weight(1f, fill = false),
@@ -149,7 +156,7 @@ private fun ComputerMenu(open: Boolean, details: String?, paired: Paired, model:
                 text = {
                     Column {
                         Text(computer.name, fontWeight = FontWeight.Medium)
-                        if (model.presence[computer.id] == Presence.Silent) Text("не в сети", color = Look.Dim, fontSize = 12.sp)
+                        model.presence[computer.id]?.words?.let { Text(it, color = Look.Dim, fontSize = 12.sp) }
                     }
                 },
                 trailingIcon = { if (computer.id == paired.chosen?.id) Icon(Icons.Check, "Выбран", Modifier.size(18.dp), Look.Amber) },

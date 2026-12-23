@@ -10,6 +10,8 @@ import ru.kiviuly.pikin.pc.Computers
 import ru.kiviuly.pikin.pc.Invite
 import ru.kiviuly.pikin.pc.PcLink
 import ru.kiviuly.pikin.pc.PcRefused
+import ru.kiviuly.pikin.receive.Pushes
+import ru.kiviuly.pikin.receive.Receiver
 import ru.kiviuly.pikin.send.Outbox
 import ru.kiviuly.pikin.send.Sender
 import java.io.IOException
@@ -23,6 +25,18 @@ class Pikin private constructor(private val context: Context) {
     val outbox = Outbox(context)
     val sender = Sender(context, outbox, computers)
     val thumbs = Thumbs(context)
+
+    val receiver = Receiver(context, computers)
+    val pushes = Pushes(context, computers)
+
+    /** Комп ответил дома: запоминаем, как он теперь зовётся и как искать его издалека. */
+    suspend fun met(computer: Computer, found: PcLink.Found) {
+        computers.refresh(computer.id, found.name, found.addresses)
+        if (found.relayMark == computer.relay?.mark) return
+        val relay = found.relayMark?.let { PcLink(computer.cert, computer.token).relay(found.address, it) }
+        computers.setRelay(computer.id, relay)
+        pushes.register()
+    }
 
     suspend fun pair(invite: Invite): PairResult {
         val link = PcLink(invite.cert)

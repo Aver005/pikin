@@ -53,6 +53,7 @@ class GalleryActivity : ComponentActivity() {
         super.onCreate(state)
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         if (state == null) handle(intent)
+        lifecycleScope.launch { Pikin.of(this@GalleryActivity).pushes.register() }
         lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchPresence() } }
         setContent {
             PikinTheme {

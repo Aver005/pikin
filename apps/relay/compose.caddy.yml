@@ -1,0 +1,5 @@
+# За Caddy порт виден только с самого сервера. Без `!override` compose сложил бы оба списка портов.
+services:
+  pikin:
+    ports: !override
+      - "127.0.0.1:${HOST_PORT:-7120}:3000"

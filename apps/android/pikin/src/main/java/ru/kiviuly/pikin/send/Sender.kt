@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import ru.kiviuly.pikin.Pikin
 import ru.kiviuly.pikin.media.lightenPhoto
 import ru.kiviuly.pikin.media.lightenVideo
 import ru.kiviuly.pikin.pc.Computer
@@ -17,6 +18,12 @@ import ru.kiviuly.pikin.pc.Computers
 import ru.kiviuly.pikin.pc.Label
 import ru.kiviuly.pikin.pc.PcLink
 import ru.kiviuly.pikin.pc.PcRefused
+import ru.kiviuly.pikin.pc.RelayAccess
+import ru.kiviuly.pikin.pc.RelayLink
+import ru.kiviuly.pikin.pc.Seal
+import ru.kiviuly.pikin.pc.To
+import ru.kiviuly.pikin.pc.sealedSize
+import ru.kiviuly.pikin.pc.sealing
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
@@ -24,7 +31,8 @@ import java.io.IOException
 sealed interface Sending {
     data object Idle : Sending
     data class Flying(val done: Int, val total: Int, val share: Float) : Sending
-    data class Landed(val count: Int) : Sending
+    /** [stored] — отдали серверу: комп заберёт, когда будет на связи. */
+    data class Landed(val count: Int, val stored: Boolean) : Sending
     /** Дальше без человека никак. Очередь цела. */
     data class Stuck(val computer: String, val reason: Reason) : Sending
 }
@@ -50,10 +58,11 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
 
     private suspend fun work(): Boolean {
         var done = 0
+        var stored = false
         while (true) {
             val parcel = outbox.next()
             if (parcel == null) {
-                sending.value = if (done > 0) Sending.Landed(done) else Sending.Idle
+                sending.value = if (done > 0) Sending.Landed(done, stored) else Sending.Idle
                 // Добавили в последний миг, когда нас ещё считали занятыми: идём на новый круг.
                 if (outbox.next() == null) return true
                 continue
@@ -67,6 +76,7 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
             sending.value = Sending.Flying(done, total, 0f)
             when (deliver(parcel, computer) { sending.value = Sending.Flying(done, total, it) }) {
                 Outcome.Delivered -> done++
+                Outcome.Stored -> { done++; stored = true }
                 Outcome.Gone -> Log.w(TAG, "снимка больше нет: ${parcel.name}")
                 Outcome.Silent -> return stop(computer, Reason.Silent)
                 Outcome.Stranger -> return stop(computer, Reason.Stranger)
@@ -92,7 +102,7 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
         return false
     }
 
-    private enum class Outcome { Delivered, Gone, Silent, Stranger, DiskFull }
+    private enum class Outcome { Delivered, Stored, Gone, Silent, Stranger, DiskFull }
 
     private suspend fun deliver(parcel: Parcel, computer: Computer, onShare: (Float) -> Unit): Outcome {
         val link = PcLink(computer.cert, computer.token)
@@ -102,20 +112,26 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
             var reached = 0L
             while (failures < PAUSES.size) {
                 try {
-                    val found = link.reach(computers.current(computer).addresses)
+                    val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize, parcel.note)
+                    val now = computers.current(computer)
+                    val found = link.reach(now.addresses)
                     if (found != null) {
-                        computers.refresh(computer.id, found.name, found.addresses)
+                        pikin().met(now, found)
                         val before = link.progress(found.address, parcel.id)
                         if (before.done) return Outcome.Delivered
                         // Продвинулись с прошлого раза — значит, связь живая, счёт неудач заново.
                         if (before.received > reached) failures = 0
                         reached = before.received
-                        val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize, parcel.note)
                         val after = withContext(Dispatchers.IO) { cargo.open() }.use { input ->
                             withContext(Dispatchers.IO) { input.skipNBytes(before.received) }
                             link.send(found.address, parcel.id, label, before.received, input) { onShare(it.toFloat() / cargo.size) }
                         }
                         if (after.done) return Outcome.Delivered
+                    } else if (now.relay != null) {
+                        val before = sendAway(now.relay, parcel, cargo, label, onShare)
+                        if (before == null) return Outcome.Stored
+                        if (before > reached) failures = 0
+                        reached = before
                     }
                 } catch (error: FileNotFoundException) {
                     throw error
@@ -136,6 +152,22 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
             return Outcome.Gone
         }
     }
+
+    /** Через сервер. `null` — конверт там целиком, иначе сколько байт дошло в прошлый раз. */
+    private suspend fun sendAway(access: RelayAccess, parcel: Parcel, cargo: Cargo, label: Label, onShare: (Float) -> Unit): Long? {
+        val relay = RelayLink(access)
+        val seal = Seal(access.secret, parcel.id, To.Pc)
+        val size = sealedSize(cargo.size)
+        val before = relay.uploaded(parcel.id)
+        if (before < size) {
+            withContext(Dispatchers.IO) { seal.sealing(cargo.size, before, cargo.open) }.use { sealed ->
+                relay.upload(parcel.id, seal.sealLabel(label.toJson().toString().toByteArray()), size, before, sealed) { onShare(it.toFloat() / size) }
+            }
+        }
+        return null
+    }
+
+    private fun pikin() = Pikin.of(context)
 
     private fun Computers.current(computer: Computer) = state.value.all.firstOrNull { it.id == computer.id } ?: computer
 

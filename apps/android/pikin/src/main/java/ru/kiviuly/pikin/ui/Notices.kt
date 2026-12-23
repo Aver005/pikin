@@ -15,14 +15,15 @@ import ru.kiviuly.pikin.send.Sending
 private class Action(val label: String, val run: () -> Unit)
 
 @Composable
-fun OfflineNotice(notice: Notice.Offline, onRetry: () -> Unit, onOther: (Computer) -> Unit, onClose: () -> Unit) = Ask(
+fun OfflineNotice(notice: Notice.Offline, onRetry: () -> Unit, onSend: (Computer) -> Unit, onClose: () -> Unit) = Ask(
     title = "${notice.computer.name} не отвечает",
     text = when (notice.other) {
         null -> "Проверь, что комп включён, Pikin на нём запущен и телефон в той же сети."
         else -> "${notice.other.name} на связи. Отправить туда?"
     },
-    main = notice.other?.let { Action("Отправить туда") { onOther(it) } } ?: Action("Ещё раз", onRetry),
-    other = Action("Не сейчас", onClose),
+    main = notice.other?.let { Action("Отправить туда") { onSend(it) } } ?: Action("Ещё раз", onRetry),
+    // С сервером выключенный комп не беда: посылка его дождётся.
+    other = if (notice.computer.relay != null) Action("Пусть дождётся") { onSend(notice.computer) } else Action("Не сейчас", onClose),
     onClose = onClose,
 )
 

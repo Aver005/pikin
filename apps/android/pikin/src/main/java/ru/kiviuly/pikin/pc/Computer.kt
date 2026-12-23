@@ -15,6 +15,8 @@ data class Computer(
     val addresses: List<String>,
     val cert: String,
     val token: String,
+    /** Есть, если на компе настроен свой сервер. */
+    val relay: RelayAccess? = null,
 )
 
 /** То, что записано в QR-коде на экране компа. */
@@ -46,6 +48,8 @@ class Computers(context: Context) {
 
     fun add(computer: Computer) = change { Paired(it.all.filter { old -> old.id != computer.id } + computer, computer.id) }
 
+    fun setRelay(id: String, relay: RelayAccess?) = change { now -> now.copy(all = now.all.map { if (it.id == id) it.copy(relay = relay) else it }) }
+
     fun choose(id: String) = change { it.copy(chosenId = id) }
 
     /** Комп рассказал о себе заново: роутер мог выдать ему другой адрес. */
@@ -62,7 +66,7 @@ class Computers(context: Context) {
     private fun read(): Paired {
         val json = JSONObject(prefs.getString(KEY, null) ?: return Paired())
         val all = json.getJSONArray("all").objects().map {
-            Computer(it.getString("id"), it.getString("name"), it.getJSONArray("at").strings(), it.getString("cert"), it.getString("token"))
+            Computer(it.getString("id"), it.getString("name"), it.getJSONArray("at").strings(), it.getString("cert"), it.getString("token"), it.optJSONObject("relay")?.let(RelayAccess::of))
         }
         return Paired(all, json.optString("chosen").ifEmpty { null })
     }
@@ -70,7 +74,7 @@ class Computers(context: Context) {
     private fun write(paired: Paired) = JSONObject()
         .put("chosen", paired.chosenId)
         .put("all", JSONArray(paired.all.map {
-            JSONObject().put("id", it.id).put("name", it.name).put("at", JSONArray(it.addresses)).put("cert", it.cert).put("token", it.token)
+            JSONObject().put("id", it.id).put("name", it.name).put("at", JSONArray(it.addresses)).put("cert", it.cert).put("token", it.token).put("relay", it.relay?.toJson())
         }))
         .toString()
 

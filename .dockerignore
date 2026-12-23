@@ -1,0 +1,14 @@
+**/node_modules
+**/target
+**/dist
+**/build
+.git
+secrets
+probe
+apps/android
+apps/desktop/src-tauri
+apps/desktop/src
+apps/relay/data
+apps/relay/secrets
+apps/relay/.env
+docs

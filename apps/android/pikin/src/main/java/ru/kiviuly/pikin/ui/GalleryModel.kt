@@ -26,9 +26,11 @@ import ru.kiviuly.pikin.pc.Computer
 import ru.kiviuly.pikin.pc.Invite
 import ru.kiviuly.pikin.pc.PcLink
 import ru.kiviuly.pikin.pc.PcRefused
+import ru.kiviuly.pikin.pc.RelayLink
 import ru.kiviuly.pikin.send.Parcel
 import ru.kiviuly.pikin.send.SendJob
 import ru.kiviuly.pikin.send.noteParcel
+import java.io.IOException
 import java.util.UUID
 
 /** В документах те же вкладки читаются как «Недавние», «Папки» и «Избранное». */
@@ -36,7 +38,15 @@ enum class Tab { Feed, Albums, Favorites }
 
 enum class Mode { Media, Docs, Text }
 
-enum class Presence { Online, Silent, Stranger }
+enum class Presence(val isReachable: Boolean, val words: String?) {
+    Online(true, null),
+    /** Не рядом, но включён: файлы пойдут через сервер. */
+    Away(true, "через интернет"),
+    /** Выключен, но есть сервер: файлы дождутся его там. */
+    Asleep(false, "спит, файлы дождутся"),
+    Silent(false, "не в сети"),
+    Stranger(false, "не узнаёт телефон"),
+}
 
 sealed interface Notice {
     data class Offline(val computer: Computer, val other: Computer?) : Notice
@@ -178,12 +188,19 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun look(computer: Computer): Presence = try {
         val found = PcLink(computer.cert, computer.token).reach(computer.addresses)
-        if (found == null) Presence.Silent else {
-            pikin.computers.refresh(computer.id, found.name, found.addresses)
-            Presence.Online
+        if (found != null) pikin.met(computer, found)
+        val away = if (found == null) computer.relay?.let { RelayLink(it).state() } else null
+        if ((found?.waiting ?: away?.waiting ?: 0) > 0) viewModelScope.launch { pikin.receiver.collect() }
+        when {
+            found != null -> Presence.Online
+            away == null -> Presence.Silent
+            away.pcOnline -> Presence.Away
+            else -> Presence.Asleep
         }
     } catch (refused: PcRefused) {
         Presence.Stranger
+    } catch (error: IOException) {
+        Presence.Silent
     }
 
     val canSend get() = if (mode == Mode.Text) note.isReady else selection.size > 0
@@ -193,18 +210,21 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         val computer = computers.value.chosen ?: return
         if (!canSend || checking) return
         viewModelScope.launch {
-            if (presence[computer.id] != Presence.Online) {
+            if (presence[computer.id]?.isReachable != true) {
                 checking = true
                 lookAround()
                 checking = false
             }
             when (presence[computer.id]) {
-                Presence.Online -> enqueue(computer)
+                Presence.Online, Presence.Away -> enqueue(computer)
+                Presence.Asleep -> reachable()?.let { notice = Notice.Offline(computer, it) } ?: enqueue(computer)
                 Presence.Stranger -> notice = Notice.Forgotten(computer)
-                else -> notice = Notice.Offline(computer, computers.value.all.firstOrNull { presence[it.id] == Presence.Online })
+                else -> notice = Notice.Offline(computer, reachable())
             }
         }
     }
+
+    private fun reachable() = computers.value.all.firstOrNull { presence[it.id]?.isReachable == true }
 
     fun sendTo(computer: Computer) {
         notice = null

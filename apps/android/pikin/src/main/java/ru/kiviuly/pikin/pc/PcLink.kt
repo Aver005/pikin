@@ -8,6 +8,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
@@ -25,7 +26,16 @@ class PcRefused(val status: Int, val code: String) : IOException("комп от�
 
 data class Progress(val received: Long, val done: Boolean)
 
-data class Label(val name: String, val size: Long, val takenAt: Long, val batchSize: Int, val note: Boolean)
+data class Label(val name: String, val size: Long, val takenAt: Long, val batchSize: Int, val note: Boolean) {
+    fun toJson(): JSONObject = JSONObject().put("name", name).put("size", size).put("takenAt", takenAt).put("batchSize", batchSize).put("note", note)
+}
+
+/** Файл с компа. [note] — это текст, его кладём в буфер. */
+data class Delivery(val id: String, val name: String, val size: Long, val note: Boolean) {
+    companion object {
+        fun of(json: JSONObject) = Delivery(json.getString("id"), json.getString("name"), json.getLong("size"), json.optBoolean("note"))
+    }
+}
 
 private const val CONNECT_MS = 2500
 private const val READ_MS = 20_000
@@ -78,23 +88,33 @@ class PcLink(cert: String, private val token: String? = null) {
             setRequestProperty("X-File", label.encode())
             setFixedLengthStreamingMode(label.size - from)
             outputStream.use { out ->
-                val block = ByteArray(BLOCK)
-                var sent = from
-                while (true) {
-                    val read = input.read(block)
-                    if (read < 0) break
-                    out.write(block, 0, read)
-                    sent += read
-                    onSent(sent)
-                }
+                input.copyCounting(from, onSent) { block, read -> out.write(block, 0, read) }
             }
             answer().toProgress()
         }
     }
 
+    suspend fun relay(address: String, mark: String): RelayAccess = onIo { RelayAccess.of(open(address, "/v1/relay").answer(), mark) }
+
+    /** Что комп приготовил телефону. */
+    suspend fun outbox(address: String): List<Delivery> = onIo {
+        val connection = open(address, "/v1/outbox")
+        if (connection.responseCode != 200) throw PcRefused(connection.responseCode, "outbox")
+        JSONArray(connection.inputStream.use { it.readBytes().decodeToString() }).objects().map(Delivery::of)
+    }
+
+    suspend fun <T> download(address: String, id: String, from: Long, use: (InputStream) -> T): T = onIo {
+        val connection = open(address, "/v1/outbox/$id?offset=$from")
+        if (connection.responseCode != 200) throw PcRefused(connection.responseCode, "outbox")
+        connection.inputStream.use(use)
+    }
+
+    suspend fun thank(address: String, id: String) = onIo { open(address, "/v1/outbox/$id").apply { requestMethod = "DELETE" }.answer(); Unit }
+
     private fun hello(address: String): Found {
         val json = open(address, "/v1/hello").apply { readTimeout = CONNECT_MS }.answer()
-        return Found(address, json.getString("name"), json.getJSONArray("addresses").strings())
+        val mark = if (json.isNull("relay")) null else json.optString("relay").ifEmpty { null }
+        return Found(address, json.getString("name"), json.getJSONArray("addresses").strings(), mark, json.optInt("waiting"))
     }
 
     private fun open(address: String, path: String) = (URL("https://$address$path").openConnection() as HttpsURLConnection).apply {
@@ -116,13 +136,12 @@ class PcLink(cert: String, private val token: String? = null) {
 
     private fun JSONObject.toProgress() = Progress(getLong("received"), getBoolean("done"))
 
-    private fun Label.encode() = JSONObject()
-        .put("name", name).put("size", size).put("takenAt", takenAt).put("batchSize", batchSize).put("note", note)
-        .toString().toByteArray().base64()
+    private fun Label.encode() = toJson().toString().toByteArray().base64()
 
     private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) { work() }
 
-    data class Found(val address: String, val name: String, val addresses: List<String>)
+    /** [relayMark] — отпечаток связки на сервере, [waiting] — сколько файлов комп приготовил телефону. */
+    data class Found(val address: String, val name: String, val addresses: List<String>, val relayMark: String?, val waiting: Int)
 
     private companion object {
         // Отдельно от вызвавшего: молчащие адреса дотикают сами и никого не держат.
@@ -141,6 +160,19 @@ private class OnlyThisCertificate(private val expected: String) : X509TrustManag
     override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = throw CertificateException("телефон не принимает входящие")
 
     override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+/** Перекачивает поток, сообщая общий счёт с учётом уже переданного [from]. */
+fun InputStream.copyCounting(from: Long, onCount: (Long) -> Unit, write: (ByteArray, Int) -> Unit) {
+    val block = ByteArray(BLOCK)
+    var count = from
+    while (true) {
+        val read = read(block)
+        if (read < 0) break
+        write(block, read)
+        count += read
+        onCount(count)
+    }
 }
 
 private fun ByteArray.base64() = Base64.encodeToString(this, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
