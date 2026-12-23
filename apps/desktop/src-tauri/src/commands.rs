@@ -4,7 +4,7 @@ use std::{io, path::Path, process::Command, sync::Arc};
 
 use qrcode::{EcLevel, QrCode, render::svg};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
+use tauri::{AppHandle, Manager, State, WebviewWindow, async_runtime};
 
 use crate::{
     board::Item,
@@ -35,7 +35,7 @@ pub async fn copy_item(app: AppHandle, engine: Shared<'_>, id: String) -> Reply<
 #[tauri::command]
 pub fn clear_board(app: AppHandle, engine: Shared) -> Reply<()> {
     engine.board.clear().map_err(tell)?;
-    app.emit("board-changed", ()).map_err(tell)
+    windows_ui::refresh_board(&app).map_err(tell)
 }
 
 #[tauri::command]

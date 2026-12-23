@@ -3,8 +3,8 @@
 use std::{io, sync::Arc, time::Duration};
 
 use tauri::{
-    AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent, async_runtime,
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent, async_runtime,
 };
 
 use crate::{desktop_pin, engine::Engine, settings::BoardRect};
@@ -42,6 +42,7 @@ pub fn open_board(app: &AppHandle) -> tauri::Result<()> {
     }
     desktop_pin::pin(window.hwnd()?);
     window.show()?;
+    refresh_board(app)?;
 
     // Проводник перезапустился и забрал доску с собой: ставим её заново.
     let app = app.clone();
@@ -81,6 +82,15 @@ pub fn open_pair(app: &AppHandle) -> tauri::Result<()> {
         }
     });
     Ok(())
+}
+
+/// Сообщает доске о новых файлах. Пустая доска прозрачна и для мыши: под ней могут быть ярлыки.
+pub fn refresh_board(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(board) = app.get_webview_window(BOARD) {
+        let empty = app.state::<Arc<Engine>>().board.items().is_empty();
+        board.set_ignore_cursor_events(empty)?;
+    }
+    app.emit("board-changed", ())
 }
 
 /// Накрывает каждый монитор прозрачным листом, на котором мышью обводят место доски.
@@ -156,7 +166,7 @@ fn on_screen(app: &AppHandle, rect: &BoardRect) -> bool {
 }
 
 fn default_rect(app: &AppHandle) -> Option<BoardRect> {
-    let monitor: Monitor = app.primary_monitor().ok()??;
+    let monitor = quiet_monitor(app)?;
     let (area, scale) = (monitor.work_area(), monitor.scale_factor());
     let (width, height) = (
         (DEFAULT_SIZE.0 * scale) as u32,
@@ -169,4 +179,18 @@ fn default_rect(app: &AppHandle) -> Option<BoardRect> {
         width,
         height,
     })
+}
+
+// Ярлыки обычно живут на главном мониторе, поэтому доске лучше на другом.
+fn quiet_monitor(app: &AppHandle) -> Option<Monitor> {
+    let main = app.primary_monitor().ok()?;
+    let is_main = |monitor: &Monitor| {
+        main.as_ref()
+            .is_some_and(|main| main.position() == monitor.position())
+    };
+    app.available_monitors()
+        .ok()?
+        .into_iter()
+        .find(|monitor| !is_main(monitor))
+        .or(main)
 }

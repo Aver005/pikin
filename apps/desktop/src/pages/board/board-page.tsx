@@ -11,7 +11,7 @@ export function BoardPage() {
   return (
     <main
       data-filled={filled}
-      className="group/board relative h-full rounded-2xl border border-ink/15 transition-colors duration-400 data-[filled=true]:border-transparent data-[filled=true]:bg-ground/85"
+      className="group/board relative h-full rounded-2xl border border-ink/15 transition-colors duration-400 data-[filled=true]:border-transparent data-[filled=true]:bg-ground"
     >
       {filled && (
         <>

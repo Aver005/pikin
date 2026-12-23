@@ -31,8 +31,17 @@ pub fn run() {
         .install_default()
         .expect("шифрование ставим один раз");
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            let _ = windows_ui::open_pair(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            // Программа уже работает: второй запуск только просит её показать окно.
+            let place = args.iter().any(|arg| arg == "--place");
+            let shown = if place {
+                windows_ui::open_picker(app)
+            } else {
+                windows_ui::open_pair(app)
+            };
+            if let Err(error) = shown {
+                eprintln!("окно не открылось: {error}");
+            }
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -110,7 +119,7 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
 fn react(app: &AppHandle, event: Event) {
     match event {
-        Event::BoardChanged => drop(app.emit("board-changed", ())),
+        Event::BoardChanged => drop(windows_ui::refresh_board(app)),
         Event::PhoneAdded => drop(app.emit("phone-added", ())),
         Event::ArrivedAlone(item) => {
             let app = app.clone();
@@ -129,7 +138,7 @@ async fn tidy(app: AppHandle) {
     let engine = app.state::<Arc<Engine>>().inner().clone();
     loop {
         match engine.board.sweep() {
-            Ok(true) => drop(app.emit("board-changed", ())),
+            Ok(true) => drop(windows_ui::refresh_board(&app)),
             Ok(false) => {}
             Err(error) => eprintln!("уборка доски: {error}"),
         }
