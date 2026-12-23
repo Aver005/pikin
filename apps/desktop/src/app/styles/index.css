@@ -1,0 +1,28 @@
+@import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "./theme.css";
+@import "./animations.css";
+
+/* Окна прозрачные, фон рисует каждый экран сам. */
+html,
+body,
+#root {
+  height: 100%;
+  background: transparent;
+}
+
+body {
+  color: var(--color-ink);
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-amber);
+  outline-offset: 2px;
+}

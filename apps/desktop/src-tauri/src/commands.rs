@@ -1,0 +1,92 @@
+//! Что окна могут попросить у программы.
+
+use std::{io, path::Path, process::Command, sync::Arc};
+
+use qrcode::{EcLevel, QrCode, render::svg};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, async_runtime};
+
+use crate::{
+    board::Item,
+    engine::Engine,
+    pictures,
+    settings::BoardRect,
+    windows_ui::{self, BOARD},
+};
+
+type Reply<T> = Result<T, String>;
+type Shared<'a> = State<'a, Arc<Engine>>;
+
+/// Не поднялся приём файлов. Без него QR показывать бессмысленно.
+#[derive(Default)]
+pub struct ServerFault(pub Option<String>);
+
+#[tauri::command]
+pub fn board_items(engine: Shared) -> Vec<Item> {
+    engine.board.items()
+}
+
+#[tauri::command]
+pub async fn copy_item(app: AppHandle, engine: Shared<'_>, id: String) -> Reply<()> {
+    let item = engine.board.find(&id).ok_or("файла уже нет")?;
+    copy(&app, item).await.map_err(tell)
+}
+
+#[tauri::command]
+pub fn clear_board(app: AppHandle, engine: Shared) -> Reply<()> {
+    engine.board.clear().map_err(tell)?;
+    app.emit("board-changed", ()).map_err(tell)
+}
+
+#[tauri::command]
+pub fn open_folder(engine: Shared) -> Reply<()> {
+    show_folder(&engine.settings.read(|settings| settings.folder.clone())).map_err(tell)
+}
+
+#[derive(Serialize)]
+pub struct Invite {
+    qr: String,
+}
+
+#[tauri::command]
+pub fn invite(engine: Shared, fault: State<ServerFault>) -> Reply<Invite> {
+    if let Some(fault) = &fault.0 {
+        return Err(fault.clone());
+    }
+    let code = QrCode::with_error_correction_level(engine.invite(), EcLevel::L).map_err(tell)?;
+    let qr = code
+        .render::<svg::Color>()
+        .quiet_zone(false)
+        .dark_color(svg::Color("currentColor"))
+        .light_color(svg::Color("transparent"))
+        .build();
+    Ok(Invite { qr })
+}
+
+#[tauri::command]
+pub fn place_board(window: WebviewWindow, rect: BoardRect) -> Reply<()> {
+    windows_ui::place_board(&window, rect).map_err(tell)
+}
+
+#[tauri::command]
+pub fn cancel_picker(app: AppHandle) -> Reply<()> {
+    windows_ui::close_picker(&app).map_err(tell)
+}
+
+pub async fn copy(app: &AppHandle, item: Item) -> io::Result<()> {
+    let board = app
+        .get_webview_window(BOARD)
+        .ok_or_else(|| io::Error::other("доски нет"))?;
+    let owner = board.hwnd().map_err(io::Error::other)?.0 as isize;
+    async_runtime::spawn_blocking(move || pictures::copy(&item, owner))
+        .await
+        .map_err(io::Error::other)?
+}
+
+pub fn show_folder(folder: &Path) -> io::Result<()> {
+    Command::new("explorer").arg(folder).spawn().map(drop)
+}
+
+fn tell(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}

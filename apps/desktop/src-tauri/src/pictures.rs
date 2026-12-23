@@ -1,0 +1,256 @@
+//! Превью и буфер обмена средствами Windows: она сама умеет видео, HEIC и поворот снимка.
+
+use std::{
+    ffi::OsStr, io, mem::size_of, os::windows::ffi::OsStrExt, path::Path, thread, time::Duration,
+};
+
+use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
+use windows::{
+    Win32::{
+        Foundation::{GlobalFree, HANDLE, HWND, SIZE},
+        Graphics::Gdi::{
+            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
+            GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
+        },
+        System::{
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
+            DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Ole::{CF_DIB, CF_HDROP, CLIPBOARD_FORMAT},
+        },
+        UI::Shell::{
+            DROPFILES, IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+        },
+    },
+    core::HSTRING,
+};
+
+use crate::board::{Item, Kind};
+
+const THUMB_SIZE: i32 = 480;
+const THUMB_QUALITY: u8 = 86;
+const CLIPBOARD_TRIES: u32 = 15;
+
+pub fn thumbnail(path: &Path) -> io::Result<Vec<u8>> {
+    let _com = Com::enter()?;
+    let image = unsafe {
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let bitmap = item.GetImage(
+            SIZE {
+                cx: THUMB_SIZE,
+                cy: THUMB_SIZE,
+            },
+            SIIGBF_BIGGERSIZEOK,
+        )?;
+        let image = pixels(bitmap);
+        let _ = DeleteObject(bitmap.into());
+        image?
+    };
+    let mut jpeg = Vec::new();
+    JpegEncoder::new_with_quality(&mut jpeg, THUMB_QUALITY)
+        .encode_image(&image)
+        .map_err(io::Error::other)?;
+    Ok(jpeg)
+}
+
+unsafe fn pixels(bitmap: HBITMAP) -> io::Result<RgbImage> {
+    let mut size = BITMAP::default();
+    unsafe {
+        GetObjectW(
+            bitmap.into(),
+            size_of::<BITMAP>() as i32,
+            Some((&raw mut size).cast()),
+        )
+    };
+    let (width, height) = (size.bmWidth, size.bmHeight.abs());
+    let mut info = BITMAPINFO {
+        // Отрицательная высота — строки сверху вниз.
+        bmiHeader: header(width, -height, 32),
+        ..Default::default()
+    };
+    let mut bgra = vec![0u8; (width * height * 4) as usize];
+    let lines = unsafe {
+        let screen = GetDC(None);
+        let into = Some(bgra.as_mut_ptr().cast());
+        let lines = GetDIBits(
+            screen,
+            bitmap,
+            0,
+            height as u32,
+            into,
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, screen);
+        lines
+    };
+    if lines == 0 {
+        return Err(io::Error::other("Windows не отдала превью"));
+    }
+    let rgb = bgra
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0]])
+        .collect();
+    RgbImage::from_raw(width as u32, height as u32, rgb)
+        .ok_or_else(|| io::Error::other("превью неполное"))
+}
+
+fn header(width: i32, height: i32, bits: u16) -> BITMAPINFOHEADER {
+    BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: height,
+        biPlanes: 1,
+        biBitCount: bits,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    }
+}
+
+/// Кладёт сразу изображение и файл: чат возьмёт картинку, Проводник — файл.
+pub fn copy(item: &Item, owner: isize) -> io::Result<()> {
+    let image = (item.kind == Kind::Image)
+        .then(|| dib(&item.path))
+        .and_then(Result::ok);
+    let files = file_list(&item.path);
+    // Владелец обязателен: без него Windows не даёт положить данные после очистки.
+    let _open = Clipboard::open(HWND(owner as _))?;
+    unsafe { EmptyClipboard()? };
+    if let Some(image) = image {
+        put(CF_DIB, &image)?;
+    }
+    put(CF_HDROP, &files)
+}
+
+fn dib(path: &Path) -> io::Result<Vec<u8>> {
+    let mut decoder = ImageReader::open(path)?
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(io::Error::other)?;
+    let orientation = decoder.orientation().map_err(io::Error::other)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(io::Error::other)?;
+    image.apply_orientation(orientation);
+    Ok(to_dib(&image.into_rgb8()))
+}
+
+// 24 бита без прозрачности: прозрачность в этом формате программы понимают по-разному.
+fn to_dib(image: &RgbImage) -> Vec<u8> {
+    let (width, height) = image.dimensions();
+    let row = (width as usize * 3).next_multiple_of(4);
+    let header = header(width as i32, height as i32, 24);
+    let head = unsafe {
+        std::slice::from_raw_parts(
+            (&raw const header).cast::<u8>(),
+            size_of::<BITMAPINFOHEADER>(),
+        )
+    };
+    let mut out = Vec::with_capacity(head.len() + row * height as usize);
+    out.extend_from_slice(head);
+    for line in image.as_raw().chunks_exact(width as usize * 3).rev() {
+        out.extend(line.chunks_exact(3).flat_map(|p| [p[2], p[1], p[0]]));
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+fn file_list(path: &Path) -> Vec<u8> {
+    let head = DROPFILES {
+        pFiles: size_of::<DROPFILES>() as u32,
+        fWide: true.into(),
+        ..Default::default()
+    };
+    let head = unsafe {
+        std::slice::from_raw_parts((&raw const head).cast::<u8>(), size_of::<DROPFILES>())
+    };
+    // Список заканчивается двумя нулями: конец имени и конец списка.
+    let name = OsStr::new(path)
+        .encode_wide()
+        .chain([0, 0])
+        .flat_map(u16::to_le_bytes);
+    head.iter().copied().chain(name).collect()
+}
+
+fn put(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> io::Result<()> {
+    unsafe {
+        let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let target = GlobalLock(memory);
+        if target.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast(), bytes.len());
+        let _ = GlobalUnlock(memory);
+        // Приняв память, Windows освобождает её сама. Отказала — освобождаем мы.
+        if let Err(error) = SetClipboardData(format.0.into(), Some(HANDLE(memory.0))) {
+            let _ = GlobalFree(Some(memory));
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
+struct Clipboard;
+
+impl Clipboard {
+    // Буфер бывает занят другой программой доли секунды, поэтому пробуем несколько раз.
+    fn open(owner: HWND) -> io::Result<Self> {
+        for _ in 0..CLIPBOARD_TRIES {
+            if unsafe { OpenClipboard(Some(owner)) }.is_ok() {
+                return Ok(Self);
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Err(io::Error::last_os_error())
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseClipboard() };
+    }
+}
+
+struct Com;
+
+impl Com {
+    fn enter() -> io::Result<Self> {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+        Ok(Self)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dib_rows_are_padded_and_bottom_up() {
+        let mut image = RgbImage::new(1, 2);
+        image.put_pixel(0, 0, image::Rgb([1, 2, 3]));
+        image.put_pixel(0, 1, image::Rgb([4, 5, 6]));
+        assert_eq!(
+            to_dib(&image)[size_of::<BITMAPINFOHEADER>()..],
+            [6, 5, 4, 0, 3, 2, 1, 0]
+        );
+    }
+
+    #[test]
+    fn windows_draws_a_thumbnail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        RgbImage::from_pixel(1200, 600, image::Rgb([200, 30, 30]))
+            .save(&path)
+            .unwrap();
+        let thumb = image::load_from_memory(&thumbnail(&path).unwrap())
+            .unwrap()
+            .into_rgb8();
+        assert!(thumb.width() >= 400 && thumb.width() > thumb.height());
+        let middle = thumb.get_pixel(thumb.width() / 2, thumb.height() / 2);
+        assert!(middle[0] > 180 && middle[1] < 60, "{middle:?}");
+    }
+}

@@ -1,0 +1,341 @@
+//! Приём файлов. Недокачанное лежит отдельно и появляется в папке одним переименованием.
+
+use std::{
+    collections::HashSet,
+    fs, io,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use axum::body::Bytes;
+use futures_util::{Stream, StreamExt};
+use serde::Deserialize;
+use tokio::{io::AsyncWriteExt, time::timeout};
+
+use crate::file_name;
+
+const STALE_PART: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Телефон ушёл из сети молча: отпускаем файл, чтобы он мог продолжить новым подключением.
+const SILENCE: Duration = Duration::from_secs(10);
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileMeta {
+    pub name: String,
+    pub size: u64,
+    pub taken_at: Option<u64>,
+    #[serde(default = "one")]
+    pub batch_size: u32,
+}
+
+fn one() -> u32 {
+    1
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ReceiveError {
+    #[error("неверный номер передачи")]
+    BadId,
+    #[error("файл уже принимается")]
+    Busy,
+    #[error("продолжать нужно с {0}")]
+    WrongOffset(u64),
+    #[error("размер не сходится")]
+    WrongSize,
+    #[error("связь оборвалась")]
+    Broken,
+    #[error(transparent)]
+    Disk(#[from] io::Error),
+}
+
+pub enum Received {
+    Partly(u64),
+    Whole(PathBuf),
+}
+
+pub struct Incoming {
+    folder: PathBuf,
+    parts: PathBuf,
+    busy: Mutex<HashSet<String>>,
+}
+
+impl Incoming {
+    pub fn open(folder: PathBuf) -> io::Result<Self> {
+        let parts = folder.join(".incoming");
+        fs::create_dir_all(&parts)?;
+        hide(&parts);
+        drop_stale(&parts);
+        Ok(Self {
+            folder,
+            parts,
+            busy: Mutex::default(),
+        })
+    }
+
+    pub fn received(&self, id: &str) -> Result<u64, ReceiveError> {
+        Ok(fs::metadata(self.part(id)?).map_or(0, |meta| meta.len()))
+    }
+
+    pub async fn append<E>(
+        &self,
+        id: &str,
+        meta: &FileMeta,
+        offset: u64,
+        mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+    ) -> Result<Received, ReceiveError> {
+        let part = self.part(id)?;
+        let _turn = Turn::take(&self.busy, id)?;
+        let mut received = self.received(id)?;
+        if offset != received {
+            return Err(ReceiveError::WrongOffset(received));
+        }
+        if meta.size == 0 || received > meta.size {
+            return Err(ReceiveError::WrongSize);
+        }
+
+        let mut file = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)
+            .await?;
+        let mut broken = false;
+        while let Some(chunk) = timeout(SILENCE, body.next()).await.unwrap_or_else(|_| {
+            broken = true;
+            None
+        }) {
+            let Ok(chunk) = chunk else {
+                broken = true;
+                break;
+            };
+            if received + chunk.len() as u64 > meta.size {
+                drop(file);
+                tokio::fs::remove_file(&part).await?;
+                return Err(ReceiveError::WrongSize);
+            }
+            file.write_all(&chunk).await?;
+            received += chunk.len() as u64;
+        }
+        file.flush().await?;
+        if received < meta.size {
+            return if broken {
+                Err(ReceiveError::Broken)
+            } else {
+                Ok(Received::Partly(received))
+            };
+        }
+        file.sync_all().await?;
+        let file = file.into_std().await;
+        if let Some(taken) = meta.taken_at {
+            // Дата съёмки — приятная мелочь: не поставилась, файл всё равно принимаем.
+            let _ = file.set_modified(UNIX_EPOCH + Duration::from_millis(taken));
+        }
+        drop(file);
+
+        let (folder, name) = (self.folder.clone(), file_name::clean(&meta.name));
+        let path = tokio::task::spawn_blocking(move || place(&part, &folder, &name))
+            .await
+            .map_err(io::Error::other)??;
+        Ok(Received::Whole(path))
+    }
+
+    // Номер становится именем файла, поэтому пускаем только буквы, цифры и дефис.
+    fn part(&self, id: &str) -> Result<PathBuf, ReceiveError> {
+        let valid = (8..=64).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+        if valid {
+            Ok(self.parts.join(format!("{id}.part")))
+        } else {
+            Err(ReceiveError::BadId)
+        }
+    }
+}
+
+/// Один файл — одно подключение. Освобождается сам, даже если обработчик отменили.
+struct Turn<'a> {
+    busy: &'a Mutex<HashSet<String>>,
+    id: String,
+}
+
+impl<'a> Turn<'a> {
+    fn take(busy: &'a Mutex<HashSet<String>>, id: &str) -> Result<Self, ReceiveError> {
+        let free = busy.lock().unwrap().insert(id.to_owned());
+        if free {
+            Ok(Self {
+                busy,
+                id: id.to_owned(),
+            })
+        } else {
+            Err(ReceiveError::Busy)
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.busy.lock().unwrap().remove(&self.id);
+    }
+}
+
+/// Переносит готовый файл в папку. Точная копия под тем же именем второй раз не ложится.
+fn place(part: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
+    let named = folder.join(name);
+    if named.is_file() && same_content(part, &named)? {
+        fs::remove_file(part)?;
+        return Ok(named);
+    }
+    let path = file_name::free_path(folder, name);
+    fs::rename(part, &path)?;
+    Ok(path)
+}
+
+fn same_content(a: &Path, b: &Path) -> io::Result<bool> {
+    if fs::metadata(a)?.len() != fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
+    let (mut left, mut right) = (vec![0; 1 << 18], vec![0; 1 << 18]);
+    loop {
+        let read = a.read(&mut left)?;
+        if read == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..read])?;
+        if left[..read] != right[..read] {
+            return Ok(false);
+        }
+    }
+}
+
+fn drop_stale(parts: &Path) {
+    let now = SystemTime::now();
+    for entry in fs::read_dir(parts).into_iter().flatten().flatten() {
+        let age = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .map(|at| now.duration_since(at));
+        if matches!(age, Ok(Ok(age)) if age > STALE_PART) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[cfg(windows)]
+fn hide(path: &Path) {
+    use windows::{
+        Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, SetFileAttributesW},
+        core::HSTRING,
+    };
+    // Не спряталась — некрасиво, но работать не мешает.
+    let _ = unsafe { SetFileAttributesW(&HSTRING::from(path), FILE_ATTRIBUTE_HIDDEN) };
+}
+
+#[cfg(not(windows))]
+fn hide(_: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+
+    use futures_util::stream;
+
+    use super::*;
+
+    const ID: &str = "0b7d5a52-1111-4222-8333-944455556666";
+    const ID2: &str = "0b7d5a52-1111-4222-8333-944455557777";
+
+    fn meta(name: &str, size: u64) -> FileMeta {
+        FileMeta {
+            name: name.into(),
+            size,
+            taken_at: Some(1_700_000_000_000),
+            batch_size: 1,
+        }
+    }
+
+    fn body(text: &'static str) -> impl Stream<Item = Result<Bytes, Infallible>> + Unpin {
+        stream::iter([Ok(Bytes::from_static(text.as_bytes()))])
+    }
+
+    async fn whole(incoming: &Incoming, id: &str, name: &str, text: &'static str) -> PathBuf {
+        match incoming
+            .append(id, &meta(name, text.len() as u64), 0, body(text))
+            .await
+            .unwrap()
+        {
+            Received::Whole(path) => path,
+            Received::Partly(at) => panic!("принято только {at}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn resumes_and_appears_only_when_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        let meta = meta("a.jpg", 10);
+        let first = incoming.append(ID, &meta, 0, body("hello")).await.unwrap();
+        assert!(matches!(first, Received::Partly(5)));
+        assert!(!dir.path().join("a.jpg").exists());
+        assert_eq!(incoming.received(ID).unwrap(), 5);
+
+        let repeat = incoming.append(ID, &meta, 0, body("hello")).await;
+        assert!(matches!(repeat, Err(ReceiveError::WrongOffset(5))));
+
+        let Received::Whole(path) = incoming.append(ID, &meta, 5, body("world")).await.unwrap()
+        else {
+            panic!("файл не собрался")
+        };
+        assert_eq!(fs::read_to_string(&path).unwrap(), "helloworld");
+        let modified = fs::metadata(path).unwrap().modified().unwrap();
+        assert_eq!(
+            modified.duration_since(UNIX_EPOCH).unwrap().as_secs(),
+            1_700_000_000
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_what_arrived_before_a_break() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        let torn = stream::iter([Ok(Bytes::from_static(b"abc")), Err("обрыв")]);
+        let result = incoming.append(ID, &meta("a.jpg", 6), 0, torn).await;
+        assert!(matches!(result, Err(ReceiveError::Broken)));
+        assert_eq!(incoming.received(ID).unwrap(), 3);
+    }
+
+    #[tokio::test]
+    async fn refuses_more_than_promised() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        let result = incoming
+            .append(ID, &meta("a.jpg", 3), 0, body("abcdef"))
+            .await;
+        assert!(matches!(result, Err(ReceiveError::WrongSize)));
+        assert_eq!(incoming.received(ID).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn same_file_twice_is_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        let first = whole(&incoming, ID, "a.jpg", "same").await;
+        assert_eq!(whole(&incoming, ID2, "a.jpg", "same").await, first);
+        assert_eq!(
+            whole(&incoming, ID2, "a.jpg", "diff").await,
+            dir.path().join("a (2).jpg")
+        );
+    }
+
+    #[test]
+    fn id_cannot_become_a_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        for id in ["../../../evil", "a", "", "aaaaaaaa.b", r"aaaaaaaa\b"] {
+            assert!(
+                matches!(incoming.received(id), Err(ReceiveError::BadId)),
+                "{id}"
+            );
+        }
+    }
+}

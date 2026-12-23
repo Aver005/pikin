@@ -1,0 +1,141 @@
+mod board;
+mod commands;
+mod desktop_pin;
+mod engine;
+mod file_name;
+mod identity;
+mod incoming;
+mod json_file;
+mod pairing;
+mod pictures;
+mod secret;
+mod server;
+mod settings;
+mod thumbs;
+mod tray;
+mod windows_ui;
+
+use std::{sync::Arc, time::Duration};
+
+use tauri::{AppHandle, Emitter, Manager, RunEvent, async_runtime, http::Response};
+
+use crate::{
+    commands::ServerFault,
+    engine::{Engine, Event},
+};
+
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+
+pub fn run() {
+    rustls::crypto::aws_lc_rs::default_provider()
+        .install_default()
+        .expect("шифрование ставим один раз");
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            let _ = windows_ui::open_pair(app);
+        }))
+        .plugin(tauri_plugin_autostart::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![
+            commands::board_items,
+            commands::copy_item,
+            commands::clear_board,
+            commands::open_folder,
+            commands::invite,
+            commands::place_board,
+            commands::cancel_picker,
+        ])
+        .register_asynchronous_uri_scheme_protocol("thumb", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let id = request.uri().path().trim_start_matches('/').to_owned();
+            async_runtime::spawn_blocking(move || {
+                let cache = app.path().app_cache_dir().map(|dir| dir.join("thumbs"));
+                let bytes = cache
+                    .map_err(std::io::Error::other)
+                    .and_then(|cache| thumbs::load(&cache, &app.state::<Arc<Engine>>().board, &id));
+                let (status, body) = bytes.map_or((404, Vec::new()), |bytes| (200, bytes));
+                let reply = Response::builder()
+                    .status(status)
+                    .header("content-type", "image/jpeg");
+                responder.respond(reply.body(body).expect("заголовки постоянные"));
+            });
+        })
+        .setup(|app| Ok(start(app.handle())?))
+        .build(tauri::generate_context!())
+        .expect("программа не собралась")
+        .run(|_, event| {
+            // Закрыли окно связки — программа живёт дальше в трее.
+            if let RunEvent::ExitRequested {
+                api, code: None, ..
+            } = event
+            {
+                api.prevent_exit();
+            }
+        });
+}
+
+fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let paths = app.path();
+    let host = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "Компьютер".into());
+    let on_event = app.clone();
+    let engine = Arc::new(Engine::open(
+        &paths.app_data_dir()?,
+        &paths.picture_dir()?,
+        host,
+        move |event| react(&on_event, event),
+    )?);
+    app.manage(engine.clone());
+
+    let (port, first_run) = engine.settings.read(|s| (s.port, s.phones.is_empty()));
+    let fault = match server::listen(port) {
+        Ok(listener) => {
+            async_runtime::spawn(async move {
+                if let Err(error) = server::serve(engine, listener).await {
+                    eprintln!("приём остановился: {error}");
+                }
+            });
+            None
+        }
+        Err(error) => Some(format!("Порт {port} занят другой программой: {error}")),
+    };
+    app.manage(ServerFault(fault));
+
+    tray::create(app)?;
+    windows_ui::open_board(app)?;
+    if first_run {
+        windows_ui::open_pair(app)?;
+    }
+    async_runtime::spawn(tidy(app.clone()));
+    Ok(())
+}
+
+fn react(app: &AppHandle, event: Event) {
+    match event {
+        Event::BoardChanged => drop(app.emit("board-changed", ())),
+        Event::PhoneAdded => drop(app.emit("phone-added", ())),
+        Event::ArrivedAlone(item) => {
+            let app = app.clone();
+            async_runtime::spawn(async move {
+                let id = item.id.clone();
+                match commands::copy(&app, item).await {
+                    Ok(()) => drop(app.emit("in-clipboard", id)),
+                    Err(error) => eprintln!("буфер обмена: {error}"),
+                }
+            });
+        }
+    }
+}
+
+async fn tidy(app: AppHandle) {
+    let engine = app.state::<Arc<Engine>>().inner().clone();
+    loop {
+        match engine.board.sweep() {
+            Ok(true) => drop(app.emit("board-changed", ())),
+            Ok(false) => {}
+            Err(error) => eprintln!("уборка доски: {error}"),
+        }
+        if let Ok(cache) = app.path().app_cache_dir() {
+            thumbs::sweep(&cache.join("thumbs"), &engine.board);
+        }
+        tokio::time::sleep(SWEEP_EVERY).await;
+    }
+}
