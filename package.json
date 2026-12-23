@@ -2,15 +2,18 @@
   "name": "pikin",
   "private": true,
   "type": "module",
-  "workspaces": ["apps/desktop"],
+  "workspaces": [
+    "apps/desktop",
+    "apps/relay"
+  ],
   "scripts": {
     "dev": "bun run --cwd apps/desktop tauri dev",
     "build": "bun run --cwd apps/desktop tauri build",
-    "typecheck": "bun run --cwd apps/desktop typecheck",
+    "typecheck": "bun run --cwd apps/desktop typecheck && bun run --cwd apps/relay typecheck",
     "lint": "oxlint apps",
     "format": "oxfmt apps",
     "format:check": "oxfmt --check apps",
-    "test": "bun test apps/desktop/src && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+    "test": "bun test apps/desktop/src apps/relay/src && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   },
   "devDependencies": {
     "oxfmt": "^0.84.0",

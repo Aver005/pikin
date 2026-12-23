@@ -7,3 +7,6 @@ gen/schemas/
 
 # Пробы и замеры
 probe/
+
+# Ключи Firebase и сервера
+secrets/
