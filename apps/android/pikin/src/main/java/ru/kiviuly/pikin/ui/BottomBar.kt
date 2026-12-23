@@ -1,9 +1,15 @@
 package ru.kiviuly.pikin.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -43,10 +49,14 @@ import ru.kiviuly.pikin.send.Sending
 private val HEIGHT = 60.dp
 private val TAB_WIDTH = 48.dp
 private val SHAPE = RoundedCornerShape(20.dp)
-private val TABS = listOf(Triple(Tab.Feed, Icons.Feed, "Лента"), Triple(Tab.Albums, Icons.Folder, "Альбомы"), Triple(Tab.Favorites, Icons.Star, "Избранное"))
+private val TABS = mapOf(
+    Mode.Media to listOf(Triple(Tab.Feed, Icons.Feed, "Лента"), Triple(Tab.Albums, Icons.Folder, "Альбомы"), Triple(Tab.Favorites, Icons.Star, "Избранное")),
+    Mode.Docs to listOf(Triple(Tab.Feed, Icons.Recent, "Недавние"), Triple(Tab.Albums, Icons.Folder, "Папки"), Triple(Tab.Favorites, Icons.Star, "Избранное")),
+)
 
 @Composable
 fun BottomBar(
+    mode: Mode,
     tab: Tab,
     onTab: (Tab) -> Unit,
     light: Boolean,
@@ -55,20 +65,24 @@ fun BottomBar(
     modifier: Modifier = Modifier,
 ) {
     Row(modifier.fillMaxWidth().padding(horizontal = 12.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Tabs(tab, onTab)
+        Tabs(mode, tab, onTab)
         Spacer(Modifier.weight(1f))
-        val fill by animateColorAsState(if (light) Look.Light else Look.Raised, label = "сжатие")
-        Box(
-            Modifier.shadow(12.dp, SHAPE).size(HEIGHT).clip(SHAPE).background(fill).clickable(role = Role.Switch, onClick = onLight).semantics { selected = light },
-            Alignment.Center,
-        ) { Icon(Icons.Feather, "Сжатие", tint = if (light) Look.OnLight else Look.Dim) }
+        // Документы не сжимаем, поэтому рядом с ними пера нет.
+        AnimatedVisibility(mode == Mode.Media, enter = fadeIn() + scaleIn(initialScale = 0.8f), exit = fadeOut() + scaleOut(targetScale = 0.8f)) {
+            val fill by animateColorAsState(if (light) Look.Light else Look.Raised, label = "сжатие")
+            Box(
+                Modifier.shadow(12.dp, SHAPE).size(HEIGHT).clip(SHAPE).background(fill).clickable(role = Role.Switch, onClick = onLight).semantics { selected = light },
+                Alignment.Center,
+            ) { Icon(Icons.Feather, "Сжатие", tint = if (light) Look.OnLight else Look.Dim) }
+        }
         send()
     }
 }
 
 @Composable
-private fun Tabs(tab: Tab, onTab: (Tab) -> Unit) {
-    val place by animateFloatAsState(TABS.indexOfFirst { it.first == tab }.toFloat(), spring(dampingRatio = 0.82f, stiffness = 420f), label = "выделение вкладки")
+private fun Tabs(mode: Mode, tab: Tab, onTab: (Tab) -> Unit) {
+    val tabs = TABS.getValue(mode)
+    val place by animateFloatAsState(tabs.indexOfFirst { it.first == tab }.toFloat(), spring(dampingRatio = 0.82f, stiffness = 420f), label = "выделение вкладки")
     Box(Modifier.shadow(12.dp, SHAPE).height(HEIGHT).background(Look.Raised, SHAPE).padding(6.dp)) {
         // Сдвигаем при отрисовке: выделение плывёт ровно, даже когда рядом собирается лента.
         Box(
@@ -76,14 +90,14 @@ private fun Tabs(tab: Tab, onTab: (Tab) -> Unit) {
                 .background(Look.Ink.copy(alpha = 0.13f), RoundedCornerShape(14.dp)),
         )
         Row(Modifier.selectableGroup()) {
-            TABS.forEach { (id, icon, name) ->
+            tabs.forEach { (id, icon, name) ->
                 val active = id == tab
                 val tint by animateColorAsState(if (active) Look.Ink else Look.Dim, label = name)
                 Box(
                     Modifier.width(TAB_WIDTH).fillMaxHeight().clip(RoundedCornerShape(14.dp))
                         .clickable(remember { MutableInteractionSource() }, indication = null, role = Role.Tab) { onTab(id) }.semantics { selected = active },
                     Alignment.Center,
-                ) { Icon(icon, name, tint = tint) }
+                ) { Crossfade(icon, label = "значок вкладки") { Icon(it, name, tint = tint) } }
             }
         }
     }

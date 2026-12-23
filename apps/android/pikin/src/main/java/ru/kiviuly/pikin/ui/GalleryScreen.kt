@@ -1,6 +1,8 @@
 package ru.kiviuly.pikin.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,10 +10,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -26,6 +30,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,14 +43,20 @@ import ru.kiviuly.pikin.send.Sending
 private const val LANDED_MS = 1600L
 
 @Composable
-fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
+fun GalleryScreen(model: GalleryModel, onScan: () -> Unit, onAllowFiles: () -> Unit) {
     val paired by model.computers.collectAsStateWithLifecycle()
     val sending by model.sending.collectAsStateWithLifecycle()
     val library = model.library
 
-    val inAlbum = model.tab == Tab.Albums && model.album != null
-    BackHandler(model.selection.size > 0 || inAlbum) {
-        if (model.selection.size > 0) model.clearSelection() else model.closeAlbum()
+    val media = model.mode == Mode.Media
+    val inside = if (media) model.tab == Tab.Albums && model.album != null else model.docs.deep
+    BackHandler(model.selection.size > 0 || inside) {
+        when {
+            // Сначала выходим из папки: выделенное в ней ещё пригодится.
+            inside && media -> model.closeAlbum()
+            inside -> model.docs.up()
+            else -> model.clearSelection()
+        }
     }
     LaunchedEffect(sending) {
         if (sending is Sending.Landed) { delay(LANDED_MS); model.landedSeen() }
@@ -52,12 +64,19 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
 
     Box(Modifier.fillMaxSize().background(Look.Ground)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            ComputerTitle(paired, model, onScan)
-            Box(Modifier.weight(1f)) { if (library != null) Shelves(model, library) }
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                ComputerTitle(paired, model, onScan)
+                ModeSwitch(model)
+            }
+            Box(Modifier.weight(1f)) {
+                Layer(media) { active -> if (library != null) Shelves(model, library, active) }
+                Layer(!media) { active -> DocShelves(model, active, onAllowFiles) }
+            }
         }
         BottomBar(
-            tab = model.tab,
-            onTab = model::open,
+            mode = model.mode,
+            tab = if (media) model.tab else model.docs.tab,
+            onTab = if (media) model::open else model.docs::open,
             light = model.lightBrush,
             onLight = model::toggleBrush,
             send = { SendCorner(model, paired, sending, onScan) },
@@ -71,6 +90,19 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit) {
         is Notice.Forgotten -> ForgottenNotice(notice.computer, { model.notice = null; onScan() }) { model.notice = null }
         is Notice.Pairing -> PairingNotice(notice.result, { model.notice = null; onScan() }) { model.notice = null }
         null -> (sending as? Sending.Stuck)?.let { StuckNotice(it, model.queued(), model::retry, onScan, model::dropQueue) }
+    }
+}
+
+/** Показывает, куда попадёшь. Точка — в том режиме уже что-то выбрано. */
+@Composable
+private fun ModeSwitch(model: GalleryModel) {
+    val media = model.mode == Mode.Media
+    Box(Modifier.padding(end = 10.dp)) {
+        Box(Modifier.size(48.dp).clip(CircleShape).clickable(role = Role.Button, onClick = model::switchMode), Alignment.Center) {
+            Crossfade(media, label = "режим") { Icon(if (it) Icons.Document else Icons.Photo, if (it) "К документам" else "К фото", Modifier.size(24.dp), Look.Ink) }
+        }
+        val dot by animateFloatAsState(if (model.hiddenPicks() > 0) 1f else 0f, label = "выбрано в другом режиме")
+        Box(Modifier.align(Alignment.TopEnd).padding(9.dp).size(9.dp).graphicsLayer { scaleX = dot; scaleY = dot }.background(Look.Amber, CircleShape))
     }
 }
 

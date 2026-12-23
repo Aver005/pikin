@@ -3,12 +3,17 @@ package ru.kiviuly.pikin
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.kiviuly.pikin.docs.Doc
+import ru.kiviuly.pikin.docs.FileType
 import ru.kiviuly.pikin.send.noteTitle
 import ru.kiviuly.pikin.ui.GridMap
 import ru.kiviuly.pikin.ui.Mark.Full
 import ru.kiviuly.pikin.ui.Mark.Light
 import ru.kiviuly.pikin.ui.Selection
+import ru.kiviuly.pikin.ui.TouchMap
 import ru.kiviuly.pikin.ui.clock
+import ru.kiviuly.pikin.ui.exactWeight
+import ru.kiviuly.pikin.ui.moment
 import ru.kiviuly.pikin.ui.title
 import ru.kiviuly.pikin.ui.weight
 import java.time.LocalDate
@@ -81,5 +86,31 @@ class SelectionTest {
         assertEquals("habr.com ru articles 1", noteTitle("", "https://habr.com/ru/articles/1"))
         assertEquals("Заметка", noteTitle(null, "???"))
         assertTrue(noteTitle(null, "слово ".repeat(40)).length <= 49)
+    }
+
+    @Test fun `документ не спутать со снимком`() {
+        val docs = listOf("/storage/a.pdf", "/storage/b.pdf", "/storage/Папка/a.pdf").map { Doc(it, it, false, 1, 0).id }
+        assertTrue(docs.all { it < 0 })
+        assertEquals(3, docs.toSet().size)
+    }
+
+    @Test fun `вид файла узнаётся по имени`() {
+        assertEquals(FileType.Pdf, FileType.of("Договор.PDF"))
+        assertEquals(FileType.App, FileType.of("pikin.v2.apk"))
+        assertEquals(FileType.Other, FileType.of("README"))
+    }
+
+    @Test fun `в списке документов протяжка берёт строки подряд`() {
+        val touch = TouchMap(mapOf("сегодня" to listOf(-1L, -2L), "вчера" to listOf(-3L, -4L)), columns = 1)
+        assertEquals(listOf(-2L, -3L), touch.rows.range(-3, -2))
+    }
+
+    @Test fun `время изменения`() {
+        val zone = java.time.ZoneOffset.UTC
+        val today = LocalDate.of(2026, 12, 23)
+        fun at(text: String) = java.time.Instant.parse(text).toEpochMilli()
+        assertEquals("сегодня, 9:05", moment(at("2026-12-23T09:05:00Z"), today, zone))
+        assertEquals("3 декабря", moment(at("2026-12-03T09:05:00Z"), today, zone))
+        assertEquals("1 КБ", exactWeight(12))
     }
 }

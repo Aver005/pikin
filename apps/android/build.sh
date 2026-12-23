@@ -1,20 +1,15 @@
 #!/usr/bin/env bash
-# Сборка в контейнере с JDK и Android SDK: build.sh [задачи Gradle]. APK ложится в out/.
-# Контейнер остаётся жить ради скорости. Убрать: docker rm -f pikin-build
+# Тесты и APK: build.sh [задачи Gradle]. Готовое ложится в out/.
+# Нужны JDK 17, Gradle 8.14 и Android SDK 36. Пути: JAVA_HOME, GRADLE, ANDROID_HOME.
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))
-export MSYS_NO_PATHCONV=1
-if [ -z "$(docker ps -q -f name=^pikin-build$)" ]; then
-  docker rm -f pikin-build >/dev/null 2>&1 || true
-  # Собираем в томе: на диске Windows Gradle в разы медленнее.
-  docker run -d --name pikin-build -v "$here:/src" -v pikin_work:/work -v dashboard-mobile_gradle:/gradle \
-    "${PIKIN_TOOLCHAIN:-dashboard-mobile-toolchain:local}" sleep infinity >/dev/null
-fi
-docker exec -e TASKS="${*:-:pikin:testReleaseUnitTest :app:assembleRelease}" pikin-build bash -euc '
-  mkdir -p /src/keystore /src/out
-  [ -f /src/keystore/debug.keystore ] || keytool -genkeypair -keystore /src/keystore/debug.keystore -storepass android \
-    -keypass android -alias androiddebugkey -dname "CN=Pikin" -keyalg RSA -validity 10000 2>/dev/null
-  rsync -a --delete --exclude build/ --exclude .gradle/ --exclude out/ /src/ /work/
-  cd /work && /gradle/wrapper/dists/gradle-8.14.3-all/*/gradle-8.14.3/bin/gradle --console=plain -q $TASKS
-  apk=app/build/outputs/apk/release/app-release.apk
-  case "$TASKS" in *assembleRelease*) cp "$apk" /src/out/pikin.apk ;; esac'
+cd "$(dirname "$0")"
+export JAVA_HOME=${JAVA_HOME:-"C:/Program Files/Eclipse Adoptium/jdk-17.0.18.8-hotspot"}
+export ANDROID_HOME=${ANDROID_HOME:-I:/DevCache/android-sdk}
+export GRADLE_USER_HOME=${GRADLE_USER_HOME:-I:/DevCache/gradle-home}
+gradle=${GRADLE:-/i/DevCache/gradle-8.14.3/bin/gradle}
+mkdir -p keystore out
+[ -f keystore/debug.keystore ] || "$JAVA_HOME/bin/keytool" -genkeypair -keystore keystore/debug.keystore -storepass android \
+  -keypass android -alias androiddebugkey -dname "CN=Pikin" -keyalg RSA -validity 10000
+[ $# -gt 0 ] || set -- :pikin:testReleaseUnitTest :app:assembleRelease
+"$gradle" --console=plain -q "$@"
+case "$*" in *assembleRelease*) cp app/build/outputs/apk/release/app-release.apk out/pikin.apk ;; esac

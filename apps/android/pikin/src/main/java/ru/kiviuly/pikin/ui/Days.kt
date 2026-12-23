@@ -11,10 +11,9 @@ data class Day(val date: LocalDate, val title: String, val shots: List<Shot>)
 
 const val COLUMNS = 4
 
-/** Готовая к показу полка: дни и карта рядов для протяжки. */
+/** Готовая к показу полка: дни и карта для протяжки. */
 class Shelf(val days: List<Day>) {
-    val ids = days.associate { day -> day.date to day.shots.map(Shot::id) }
-    val rows = GridMap(ids.values.toList(), COLUMNS)
+    val touch = TouchMap(days.associate { day -> day.date.toString() to day.shots.map(Shot::id) }, COLUMNS)
 }
 
 private val RUSSIAN = Locale.forLanguageTag("ru")
@@ -50,3 +49,17 @@ fun clock(ms: Long): String {
     val tail = String.format(Locale.ROOT, "%02d", seconds % 60)
     return if (hours > 0) "$hours:${String.format(Locale.ROOT, "%02d", minutes)}:$tail" else "$minutes:$tail"
 }
+
+private val TIME = DateTimeFormatter.ofPattern("H:mm")
+
+fun dayOf(ms: Long, zone: ZoneId = ZoneId.systemDefault()): LocalDate = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+
+/** Когда менялся файл. Час важен только для свежих. */
+fun moment(ms: Long, today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): String {
+    val day = dayOf(ms, zone)
+    val name = day.title(today).lowercase()
+    return if (day >= today.minusDays(1)) "$name, ${Instant.ofEpochMilli(ms).atZone(zone).format(TIME)}" else name
+}
+
+/** Точный вес строки в списке. На кнопке места меньше, там [weight]. */
+fun exactWeight(bytes: Long): String = if (bytes < 1_000_000) "${(bytes + 999) / 1000} КБ" else weight(bytes)

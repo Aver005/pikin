@@ -34,7 +34,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.kiviuly.pikin.media.Shot
-import java.time.LocalDate
 
 private const val DOUBLE_TAP_MS = 350L
 
@@ -46,11 +45,10 @@ class GridActions(
     /** Начало протяжки: возвращает выделение, поверх которого она рисует. */
     val dragStart: () -> Selection,
     val drag: (Selection, List<Long>) -> Unit,
-    val open: (Shot) -> Unit,
 )
 
 @Composable
-fun ShotGrid(model: GalleryModel, shelf: Shelf, active: Boolean, padding: PaddingValues, actions: GridActions, state: LazyGridState = rememberLazyGridState()) {
+fun ShotGrid(model: GalleryModel, shelf: Shelf, active: Boolean, padding: PaddingValues, actions: GridActions, onOpen: (Shot) -> Unit, state: LazyGridState = rememberLazyGridState()) {
     // Скрытая вкладка не перерисовывается на каждое касание, догонит при показе.
     var selection by remember { mutableStateOf(model.selection) }
     if (active) selection = model.selection
@@ -60,7 +58,7 @@ fun ShotGrid(model: GalleryModel, shelf: Shelf, active: Boolean, padding: Paddin
         contentPadding = padding,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.fillMaxSize().selectByTouch(state, shelf, actions),
+        modifier = Modifier.fillMaxSize().selectByTouch(state, shelf.touch, actions),
     ) {
         shelf.days.forEach { day ->
             item(key = day.date.toString(), span = { GridItemSpan(maxLineSpan) }, contentType = "day") {
@@ -73,7 +71,7 @@ fun ShotGrid(model: GalleryModel, shelf: Shelf, active: Boolean, padding: Paddin
                     mark = selection.marks[shot.id],
                     zoomable = model.touched == shot.id && shot.id in selection.marks,
                     onTap = { actions.tap(shot.id) },
-                    onOpen = { actions.open(shot) },
+                    onOpen = { onOpen(shot) },
                 )
             }
         }
@@ -87,9 +85,9 @@ private class Drag(val from: Long, val base: Selection) {
 
 /** Один обработчик на всю ленту: тап, двойной тап по дате и протяжка делят одно касание. */
 @Composable
-private fun Modifier.selectByTouch(state: LazyGridState, shelf: Shelf, actions: GridActions): Modifier {
+fun Modifier.selectByTouch(state: LazyGridState, touch: TouchMap, actions: GridActions): Modifier {
     val haptics = LocalHapticFeedback.current
-    val now by rememberUpdatedState(shelf)
+    val now by rememberUpdatedState(touch)
     val act by rememberUpdatedState(actions)
     var drag by remember { mutableStateOf<Drag?>(null) }
     var finger by remember { mutableStateOf(Offset.Zero) }
@@ -122,12 +120,12 @@ private fun Modifier.selectByTouch(state: LazyGridState, shelf: Shelf, actions: 
     }
 
     return pointerInput(state) {
-        var lastDay: LocalDate? = null
+        var lastDay: String? = null
         var lastDayAt = 0L
         awaitEachGesture {
             val down = awaitFirstDown()
             val key = state.keyAt(down.position)
-            val day = (key as? String)?.let(LocalDate::parse)
+            val day = (key as? String)?.takeIf { it in now.sections }
             val released = try {
                 withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() ?: return@withTimeout null }
                     ?: return@awaitEachGesture
@@ -139,7 +137,7 @@ private fun Modifier.selectByTouch(state: LazyGridState, shelf: Shelf, actions: 
                     key is Long -> act.tap(key)
                     day != null && day == lastDay && released.uptimeMillis - lastDayAt < DOUBLE_TAP_MS -> {
                         lastDay = null
-                        act.toggleDay(now.ids[day].orEmpty())
+                        act.toggleDay(now.sections[day].orEmpty())
                     }
                     else -> { lastDay = day; lastDayAt = released.uptimeMillis }
                 }
@@ -147,7 +145,7 @@ private fun Modifier.selectByTouch(state: LazyGridState, shelf: Shelf, actions: 
             }
             when {
                 key is Long -> { drag = Drag(key, act.dragStart()); finger = down.position; paint() }
-                day != null -> act.onlyDay(now.ids[day].orEmpty())
+                day != null -> act.onlyDay(now.sections[day].orEmpty())
                 else -> return@awaitEachGesture
             }
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)

@@ -30,7 +30,10 @@ import ru.kiviuly.pikin.send.Parcel
 import ru.kiviuly.pikin.send.SendJob
 import java.util.UUID
 
+/** В документах те же вкладки читаются как «Недавние», «Папки» и «Избранное». */
 enum class Tab { Feed, Albums, Favorites }
+
+enum class Mode { Media, Docs }
 
 enum class Presence { Online, Silent, Stranger }
 
@@ -54,6 +57,10 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     val computers = pikin.computers.state
     val sending = pikin.sender.state
     val thumbs = pikin.thumbs
+    val docs = DocsModel(app, viewModelScope)
+
+    var mode by mutableStateOf(Mode.Media)
+        private set
 
     /** `null` — ещё читаем память телефона. */
     var library by mutableStateOf<Library?>(null)
@@ -98,7 +105,8 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         feed = sorted
         sortFavorites()
         albumId?.let(::openAlbum)
-        if (selection.marks.keys.any { it !in fresh.byId }) selection = Selection(selection.marks.filterKeys { it in fresh.byId })
+        val alive = selection.marks.filterKeys { it < 0 || it in fresh.byId }
+        if (alive.size != selection.size) selection = Selection(alive)
     }
 
     /** Повторный тап по «Альбомам» выходит из открытого альбома к списку. */
@@ -134,14 +142,20 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         sortFavorites()
     }
 
+    fun switchMode() { mode = if (mode == Mode.Media) Mode.Docs else Mode.Media; touched = null }
+
+    /** Сколько выбрано в режиме, которого сейчас не видно. Номера документов отрицательные. */
+    fun hiddenPicks() = selection.marks.keys.count { (it < 0) == (mode == Mode.Media) }
+
     fun toggleBrush() { lightBrush = !lightBrush }
-    fun tap(id: Long) { selection = selection.tap(id, brush); touched = id }
-    fun toggleDay(ids: List<Long>) { selection = selection.toggleDay(ids, brush); touched = null }
-    fun onlyDay(ids: List<Long>) { selection = selection.only(ids, brush); touched = null }
-    fun drag(base: Selection, ids: List<Long>) { selection = base.paint(ids, brush); touched = null }
+    fun tap(id: Long, brush: Mark = this.brush) { selection = selection.tap(id, brush); touched = id }
+    fun toggleDay(ids: List<Long>, brush: Mark = this.brush) { selection = selection.toggleDay(ids, brush); touched = null }
+    fun onlyDay(ids: List<Long>, brush: Mark = this.brush) { selection = selection.only(ids, brush); touched = null }
+    fun drag(base: Selection, ids: List<Long>, brush: Mark = this.brush) { selection = base.paint(ids, brush); touched = null }
     fun clearSelection() { selection = Selection(); touched = null }
 
     fun selectedBytes(): Long = selection.marks.entries.sumOf { (id, mark) ->
+        if (id < 0) return@sumOf docs.known[id]?.size ?: 0L
         val shot = library?.byId?.get(id) ?: return@sumOf 0L
         if (mark == Mark.Light) shot.lightSize() else shot.size
     }
@@ -195,10 +209,13 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
 
     private fun enqueue(computer: Computer) {
         val marks = selection.marks
-        val chosen = marks.keys.mapNotNull { library?.byId?.get(it) }.sortedBy(Shot::takenAt)
-        pikin.outbox.add(chosen.map {
-            Parcel(UUID.randomUUID().toString(), computer.id, it.uri, it.name, it.takenAt, it.isVideo, marks[it.id] == Mark.Light, chosen.size)
-        })
+        val shots = marks.keys.mapNotNull { library?.byId?.get(it) }.sortedBy(Shot::takenAt)
+        val files = marks.keys.mapNotNull { docs.known[it] }
+        val count = shots.size + files.size
+        pikin.outbox.add(
+            files.map { Parcel(UUID.randomUUID().toString(), computer.id, Uri.fromFile(it.file), it.name, it.changedAt, batchSize = count) } +
+                shots.map { Parcel(UUID.randomUUID().toString(), computer.id, it.uri, it.name, it.takenAt, it.isVideo, marks[it.id] == Mark.Light, count) },
+        )
         clearSelection()
         lightBrush = false
         SendJob.start(getApplication())

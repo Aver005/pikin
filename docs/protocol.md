@@ -29,7 +29,7 @@ pikin://pair?v=1&id=<комп>&name=<имя>&at=<ip:порт,…>&cert=<отпе
 `GET /v1/files/{id}` → `{ received, done }`.
 
 `PUT /v1/files/{id}?offset=N`, тело — байты с N-го. Заголовок `X-File` — base64url от
-`{ name, size, takenAt, batchSize }`. Ответ `{ received, done }`.
+`{ name, size, takenAt, batchSize, note }`. Ответ `{ received, done }`.
 
 | Отказ | Когда |
 | --- | --- |
@@ -38,5 +38,7 @@ pikin://pair?v=1&id=<комп>&name=<имя>&at=<ip:порт,…>&cert=<отпе
 | 400 `wrong_size` | Прислали больше обещанного |
 | 408 `broken` | Телефон замолчал на 10 секунд, принятое сохранено |
 | 507 `disk` | Не записалось на диск |
+
+`note: true` означает текст: комп показывает его карточкой и кладёт в буфер слова, а не файл.
 
 `batchSize: 1` означает «отправили одно»: такой файл комп кладёт в буфер обмена.

@@ -56,7 +56,7 @@ class GalleryActivity : ComponentActivity() {
         setContent {
             PikinTheme {
                 if (access == Access.Full || access == Access.Partial && partialIsFine) {
-                    GalleryScreen(model, ::scan)
+                    GalleryScreen(model, ::scan, ::askFiles)
                 } else {
                     AccessScreen(access == Access.Partial, ::askAccess) { partialIsFine = true }
                 }
@@ -71,6 +71,7 @@ class GalleryActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        model.docs.refresh()
         updateAccess()
         model.resumeQueue()
     }
@@ -98,6 +99,8 @@ class GalleryActivity : ComponentActivity() {
 
     // Уведомление о ходе отправки спрашиваем тут же: второго раза не будет, отказ ничему не мешает.
     private fun askAccess() = permissions.launch(arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED, POST_NOTIFICATIONS))
+
+    private fun askFiles() = startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.fromParts("package", packageName, null)))
 
     private fun openSettings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 

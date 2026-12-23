@@ -61,12 +61,15 @@ object Icons {
     val StarFilled = icon(STAR, filled = true)
     val Down = icon("M6 9l6 6 6-6")
     val Zoom = icon("M14.500 4H20v5.500M20 4l-7 7M9.500 20H4v-5.500M4 20l7-7")
+    val Document = icon("M6.500 3h7.500l5 5v11.500a1.500 1.500 0 0 1-1.500 1.500h-11a1.500 1.500 0 0 1-1.500-1.500v-15A1.500 1.500 0 0 1 6.500 3zM14 3v5h5M8.500 13h7M8.500 17h4.500")
+    val Photo = icon("M5.500 4h13A2.500 2.500 0 0 1 21 6.500v11a2.500 2.500 0 0 1-2.500 2.500h-13A2.500 2.500 0 0 1 3 17.500v-11A2.500 2.500 0 0 1 5.500 4zM4 18l5.500-5 3.500 3 3-2.500 4.500 4M8.700 7.800a1.700 1.700 0 1 0 0 3.400 1.700 1.700 0 0 0 0-3.400z")
+    val Recent = icon("M12 3.500a8.500 8.500 0 1 0 0 17 8.500 8.500 0 0 0 0-17zM12 7.500V12l3 2")
     val Play = icon("M8 5.500v13l10.500-6.500z", filled = true)
 
     private const val STAR = "M12 3.500l2.600 5.400 5.900.8-4.300 4.100 1.050 5.900L12 16.900l-5.250 2.800 1.050-5.900L3.500 9.700l5.900-.8z"
 
     // Цвет здесь любой: при показе значок перекрашивается целиком.
-    private fun icon(path: String, filled: Boolean = false) = ImageVector.Builder(
+    fun icon(path: String, filled: Boolean = false) = ImageVector.Builder(
         defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f,
     ).addPath(
         pathData = addPathNodes(path),

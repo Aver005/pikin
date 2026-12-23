@@ -45,3 +45,8 @@ class GridMap(days: List<List<Long>>, columns: Int) {
         return order.subList(minOf(start, end), maxOf(start, end) + 1)
     }
 }
+
+/** Что где лежит в ленте: группы с заголовками и ряды внутри. */
+class TouchMap(val sections: Map<String, List<Long>>, columns: Int) {
+    val rows = GridMap(sections.values.toList(), columns)
+}

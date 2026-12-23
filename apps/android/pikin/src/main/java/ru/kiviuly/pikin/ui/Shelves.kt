@@ -26,20 +26,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import ru.kiviuly.pikin.media.Library
 
-private val UNDER_BAR = PaddingValues(bottom = 128.dp)
-private const val FADE_MS = 220
+val UNDER_BAR = PaddingValues(bottom = 128.dp)
+const val FADE_MS = 220
 
 /** Три вкладки, растворяющиеся друг в друге. */
 @Composable
-fun Shelves(model: GalleryModel, library: Library) {
+fun Shelves(model: GalleryModel, library: Library, shown: Boolean) {
     val actions = remember(model) {
-        GridActions(model::tap, model::toggleDay, model::onlyDay, { model.selection }, model::drag) { model.opened = it }
+        GridActions(model::tap, model::toggleDay, model::onlyDay, { model.selection }, model::drag)
     }
     Box(Modifier.fillMaxSize()) {
-        Layer(model.tab == Tab.Feed) { active -> Feed(model, model.feed, active, actions, "Здесь пока нет фото") }
-        Layer(model.tab == Tab.Albums) { active -> Albums(model, library, active, actions) }
+        Layer(model.tab == Tab.Feed) { active -> Feed(model, model.feed, shown && active, actions, "Здесь пока нет фото") }
+        Layer(model.tab == Tab.Albums) { active -> Albums(model, library, shown && active, actions) }
         Layer(model.tab == Tab.Favorites) { active ->
-            Feed(model, model.favoriteFeed, active, actions, "Отметь звездой альбомы, и их фото появятся здесь")
+            Feed(model, model.favoriteFeed, shown && active, actions, "Отметь звездой альбомы, и их фото появятся здесь")
         }
     }
 }
@@ -49,7 +49,7 @@ fun Shelves(model: GalleryModel, library: Library) {
  * Погасшая не рисуется и не ловит касания.
  */
 @Composable
-private fun Layer(active: Boolean, content: @Composable (Boolean) -> Unit) {
+fun Layer(active: Boolean, content: @Composable (Boolean) -> Unit) {
     var visited by remember { mutableStateOf(active) }
     if (active) visited = true
     if (!visited) return
@@ -96,7 +96,7 @@ private fun Feed(model: GalleryModel, shelf: Shelf?, active: Boolean, actions: G
         if (now.days.isEmpty()) {
             Text(whenEmpty, Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 160.dp), Look.Dim, textAlign = TextAlign.Center)
         } else {
-            ShotGrid(model, now, active, UNDER_BAR, actions)
+            ShotGrid(model, now, active, UNDER_BAR, actions, { model.opened = it })
         }
     }
 }
