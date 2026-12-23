@@ -65,7 +65,11 @@ class SendJob : JobService() {
             val jobs = context.getSystemService(JobScheduler::class.java)
             // Уже идёт: она сама заберёт новые посылки из очереди.
             if (Pikin.of(context).sender.state.value is Sending.Flying) return
-            val network = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build()
+            val network = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                // По умолчанию запрос строже, чем нужно: при части настроек сети работа не начнётся.
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
             jobs.schedule(
                 JobInfo.Builder(JOB, ComponentName(context, SendJob::class.java))
                     .setUserInitiated(true)
