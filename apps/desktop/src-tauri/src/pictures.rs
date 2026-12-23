@@ -8,7 +8,7 @@ use std::{
 use image::{DynamicImage, ImageDecoder, ImageReader, RgbImage, codecs::jpeg::JpegEncoder};
 use windows::{
     Win32::{
-        Foundation::{GlobalFree, HANDLE, HWND, SIZE},
+        Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, SIZE},
         Graphics::Gdi::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC,
             GetDIBits, GetObjectW, HBITMAP, ReleaseDC,
@@ -172,7 +172,7 @@ fn to_dib(image: &RgbImage) -> Vec<u8> {
 }
 
 // Windows ждёт UTF-16, строки через CRLF и ноль в конце.
-fn wide_text(bytes: &[u8]) -> Vec<u8> {
+pub fn wide_text(bytes: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(bytes);
     let text = text
         .trim_start_matches('\u{feff}')
@@ -202,6 +202,17 @@ fn file_list(path: &Path) -> Vec<u8> {
 }
 
 fn put(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> io::Result<()> {
+    let memory = global(bytes)?;
+    // Приняв память, Windows освобождает её сама. Отказала — освобождаем мы.
+    if let Err(error) = unsafe { SetClipboardData(format.0.into(), Some(HANDLE(memory.0))) } {
+        let _ = unsafe { GlobalFree(Some(memory)) };
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Копия данных в памяти, которую можно отдать другой программе.
+pub fn global(bytes: &[u8]) -> io::Result<HGLOBAL> {
     unsafe {
         let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let target = GlobalLock(memory);
@@ -212,13 +223,8 @@ fn put(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> io::Result<()> {
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast(), bytes.len());
         let _ = GlobalUnlock(memory);
-        // Приняв память, Windows освобождает её сама. Отказала — освобождаем мы.
-        if let Err(error) = SetClipboardData(format.0.into(), Some(HANDLE(memory.0))) {
-            let _ = GlobalFree(Some(memory));
-            return Err(error.into());
-        }
+        Ok(memory)
     }
-    Ok(())
 }
 
 struct Clipboard;

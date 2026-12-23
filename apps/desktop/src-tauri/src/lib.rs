@@ -4,6 +4,7 @@ mod desktop_pin;
 mod engine;
 mod explorer;
 mod file_name;
+mod hotkey;
 mod identity;
 mod incoming;
 mod json_file;
@@ -24,6 +25,7 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, async_runtime, http::Response
 use crate::{
     commands::ServerFault,
     engine::{Engine, Event},
+    windows_ui::Peek,
 };
 
 const SWEEP_EVERY: Duration = Duration::from_secs(60);
@@ -45,11 +47,17 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .manage(Peek::default())
         .invoke_handler(tauri::generate_handler![
             commands::board_items,
             commands::copy_item,
             commands::open_item,
             commands::clear_board,
+            commands::toggle_pin,
+            commands::drag_item,
+            commands::set_name,
+            commands::set_hotkey,
             commands::open_folder,
             commands::invite,
             commands::place_board,
@@ -103,7 +111,9 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     )?);
     app.manage(engine.clone());
 
-    let (port, first_run) = engine.settings.read(|s| (s.port, s.phones.is_empty()));
+    let (port, first_run, hotkey) = engine
+        .settings
+        .read(|s| (s.port, s.phones.is_empty(), s.hotkey.clone()));
     let fault = match server::listen(port) {
         Ok(listener) => {
             async_runtime::spawn(async move {
@@ -119,6 +129,11 @@ fn start(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 
     tray::create(app)?;
     windows_ui::open_board(app)?;
+    if let Some(keys) = &hotkey
+        && let Err(error) = hotkey::set(app, None, Some(keys))
+    {
+        eprintln!("{keys} не досталась: {error}");
+    }
     if first_run {
         windows_ui::open_pair(app)?;
     }
@@ -159,7 +174,11 @@ async fn tidy(app: AppHandle) {
         // Корзина Windows бывает медленной, поэтому не в общем потоке.
         let swept =
             async_runtime::spawn_blocking(move || match folder.settings.read(|s| s.keep_days) {
-                Some(days) => folder.ledger.sweep(days, explorer::trash),
+                Some(days) => {
+                    folder
+                        .ledger
+                        .sweep(days, &folder.board.pinned_paths(), explorer::trash)
+                }
                 None => Ok(()),
             });
         if let Ok(Err(error)) = swept.await {

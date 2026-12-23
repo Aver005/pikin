@@ -5,6 +5,8 @@ import { thumbUrl, type BoardItem } from "@/shared/api";
 import { fileType } from "@/shared/lib/file-type";
 import { formatBytes } from "@/shared/lib/format-bytes";
 
+import { NoteFace } from "./note-face";
+
 interface CellFaceProps {
   item: BoardItem;
 }
@@ -13,7 +15,7 @@ interface CellFaceProps {
 export function CellFace({ item }: CellFaceProps) {
   const [noThumb, setNoThumb] = useState(false);
 
-  if (item.kind === "note") return <NoteFace text={item.text ?? ""} />;
+  if (item.kind === "note") return <NoteFace item={item} />;
   if (item.kind === "file" || noThumb) return <FileFace item={item} />;
   return (
     <>
@@ -25,17 +27,9 @@ export function CellFace({ item }: CellFaceProps) {
         className="size-full object-cover transition-transform duration-300 ease-out-quick group-hover:scale-104"
       />
       {item.kind === "video" && (
-        <PlayIcon className="absolute top-1.5 right-1.5 size-4 fill-white text-white drop-shadow-[0_1px_2px_black]" />
+        <PlayIcon className="absolute bottom-1.5 left-1.5 size-4 fill-white text-white drop-shadow-[0_1px_2px_black]" />
       )}
     </>
-  );
-}
-
-function NoteFace({ text }: { text: string }) {
-  return (
-    <span className="block h-full bg-ink p-2.5 text-left text-[11px] leading-[1.35] text-ground">
-      <span className="line-clamp-7 break-words whitespace-pre-line">{text}</span>
-    </span>
   );
 }
 

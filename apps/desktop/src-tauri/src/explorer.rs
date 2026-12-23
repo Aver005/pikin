@@ -1,7 +1,7 @@
-//! Окно выбора папки и корзина, как в Проводнике.
+//! Окно выбора папки, перетаскивание и корзина, как в Проводнике.
 
 use std::{
-    io,
+    fs, io,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
 };
@@ -9,17 +9,27 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{ERROR_CANCELLED, HWND},
-        System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree},
+        System::{
+            Com::{
+                CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC,
+                IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
+            },
+            Ole::{CF_UNICODETEXT, DROPEFFECT_COPY},
+        },
         UI::Shell::{
-            FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
-            FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-            SHCreateItemFromParsingName, SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
+            BHID_DataObject, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
+            FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
+            IShellItem, SHCreateDataObject, SHCreateItemFromParsingName, SHDoDragDrop,
+            SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
         },
     },
     core::{HSTRING, PCWSTR, w},
 };
 
-use crate::pictures::Com;
+use crate::{
+    board::{Item, Kind},
+    pictures::{Com, global, wide_text},
+};
 
 /// `None` — человек закрыл окно, ничего не выбрав.
 pub fn pick_folder(owner: isize, start: &Path) -> io::Result<Option<PathBuf>> {
@@ -43,6 +53,45 @@ pub fn pick_folder(owner: isize, start: &Path) -> io::Result<Option<PathBuf>> {
         let chosen = path.to_string();
         CoTaskMemFree(Some(path.0.cast()));
         Ok(Some(chosen.map_err(io::Error::other)?.into()))
+    }
+}
+
+/// Перетаскивание из доски в любое окно. Звать из главного потока: пока тащат, он здесь и живёт.
+pub fn drag(owner: HWND, item: &Item) -> io::Result<()> {
+    unsafe {
+        let load: IDataObject = if item.kind == Kind::Note {
+            text_load(&wide_text(&fs::read(&item.path)?))?
+        } else {
+            let file: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(&*item.path), None)?;
+            file.BindToHandler(None, &BHID_DataObject)?
+        };
+        // Только копия: перенос увёл бы файл из папки и с доски.
+        SHDoDragDrop(Some(owner), &load, None, DROPEFFECT_COPY)?;
+    }
+    Ok(())
+}
+
+// Заметку бросаем словами, иначе чат прикрепил бы её файлом.
+unsafe fn text_load(text: &[u8]) -> io::Result<IDataObject> {
+    unsafe {
+        let load: IDataObject = SHCreateDataObject(None, None, None)?;
+        let format = FORMATETC {
+            cfFormat: CF_UNICODETEXT.0,
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+            ..Default::default()
+        };
+        let medium = STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 {
+                hGlobal: global(text)?,
+            },
+            ..Default::default()
+        };
+        // `true` — память теперь принадлежит посылке, освобождать её самим нельзя.
+        load.SetData(&format, &medium, true)?;
+        Ok(load)
     }
 }
 

@@ -64,9 +64,16 @@ impl Ledger {
         self.expired(days).len()
     }
 
-    /// Убирает просроченное через `trash`. Правленое владельцем не трогает и забывает.
-    pub fn sweep(&self, days: u32, trash: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
-        let expired = self.expired(days);
+    /// Убирает просроченное через `trash`. Правленое владельцем не трогает и забывает,
+    /// закреплённое на доске (`pinned`) оставляет до открепления.
+    pub fn sweep(
+        &self,
+        days: u32,
+        pinned: &[PathBuf],
+        trash: impl Fn(&Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut expired = self.expired(days);
+        expired.retain(|entry| !pinned.contains(&entry.path));
         if expired.is_empty() {
             return Ok(());
         }
@@ -147,6 +154,7 @@ mod tests {
         dir: tempfile::TempDir,
         ledger: Ledger,
         trashed: RefCell<Vec<String>>,
+        pinned: Vec<PathBuf>,
     }
 
     impl Desk {
@@ -157,6 +165,7 @@ mod tests {
                 dir,
                 ledger,
                 trashed: RefCell::default(),
+                pinned: Vec::new(),
             }
         }
 
@@ -183,7 +192,7 @@ mod tests {
                 self.trashed.borrow_mut().push(name);
                 fs::remove_file(path)
             };
-            self.ledger.sweep(days, trash).unwrap();
+            self.ledger.sweep(days, &self.pinned, trash).unwrap();
             self.trashed.take()
         }
     }
@@ -220,11 +229,20 @@ mod tests {
     }
 
     #[test]
+    fn pinned_file_waits_until_unpinned() {
+        let mut desk = Desk::new();
+        desk.pinned = vec![desk.received("нужное.jpg", 40)];
+        assert!(desk.sweep(7).is_empty());
+        desk.pinned.clear();
+        assert_eq!(desk.sweep(7), ["нужное.jpg"]);
+    }
+
+    #[test]
     fn failed_removal_is_tried_again() {
         let desk = Desk::new();
         desk.received("занят.jpg", 9);
         let busy = |_: &Path| Err(io::Error::other("занят"));
-        desk.ledger.sweep(7, busy).unwrap();
+        desk.ledger.sweep(7, &[], busy).unwrap();
         assert_eq!(desk.sweep(7), ["занят.jpg"]);
     }
 }

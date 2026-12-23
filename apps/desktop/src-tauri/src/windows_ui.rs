@@ -1,6 +1,13 @@
 //! Три окна: доска, выбор места для неё и связка с телефоном.
 
-use std::{io, sync::Arc, time::Duration};
+use std::{
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use tauri::{
     AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewUrl,
@@ -92,12 +99,39 @@ pub fn open_settings(app: &AppHandle) -> tauri::Result<()> {
     }
     page(app, SETTINGS)
         .title("Pikin: настройки")
-        .inner_size(480.0, 540.0)
+        .inner_size(480.0, 690.0)
         .resizable(false)
         .maximizable(false)
         .center()
         .build()
         .map(drop)
+}
+
+/// Поднята ли доска над окнами.
+#[derive(Default)]
+pub struct Peek(AtomicBool);
+
+pub fn toggle_peek(app: &AppHandle) -> tauri::Result<()> {
+    let up = app.state::<Peek>().0.load(Ordering::Relaxed);
+    peek(app, !up)
+}
+
+pub fn peek(app: &AppHandle, up: bool) -> tauri::Result<()> {
+    if app.state::<Peek>().0.swap(up, Ordering::Relaxed) == up {
+        return Ok(());
+    }
+    let Some(board) = app.get_webview_window(BOARD) else {
+        return Ok(());
+    };
+    // Порядок важен: пока включён один край, Windows не пускает к другому.
+    if up {
+        board.set_always_on_bottom(false)?;
+        board.set_always_on_top(true)?;
+    } else {
+        board.set_always_on_top(false)?;
+        board.set_always_on_bottom(true)?;
+    }
+    app.emit("board-peek", up)
 }
 
 /// Сообщает доске о новых файлах. Пустая доска прозрачна и для мыши: под ней могут быть ярлыки.

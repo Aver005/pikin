@@ -18,6 +18,14 @@ pub struct Settings {
     /// Сколько дней хранить присланное. `None` — всегда.
     #[serde(default)]
     pub keep_days: Option<u32>,
+    /// Сочетание, поднимающее доску над окнами.
+    #[serde(default = "default_hotkey")]
+    pub hotkey: Option<String>,
+}
+
+// Win+V и соседние заняты самой Windows, Ctrl+Shift+Space — редакторами кода.
+fn default_hotkey() -> Option<String> {
+    Some("Ctrl+Alt+Space".into())
 }
 
 /// Место доски в физических пикселях: логические на двух мониторах с разным масштабом врут.
@@ -48,6 +56,7 @@ impl Settings {
             board: None,
             phones: Vec::new(),
             keep_days: None,
+            hotkey: default_hotkey(),
         }
     }
 }

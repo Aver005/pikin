@@ -10,7 +10,7 @@
     "lint": "oxlint apps",
     "format": "oxfmt apps",
     "format:check": "oxfmt --check apps",
-    "test": "cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
+    "test": "bun test apps/desktop/src && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml"
   },
   "devDependencies": {
     "oxfmt": "^0.84.0",

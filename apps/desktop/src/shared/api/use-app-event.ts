@@ -3,6 +3,7 @@ import { useEffect, useEffectEvent } from "react";
 
 interface AppEvents {
   "board-changed": null;
+  "board-peek": boolean;
   "in-clipboard": string;
   "phone-added": null;
 }

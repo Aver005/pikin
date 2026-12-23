@@ -27,6 +27,9 @@ pub struct Item {
     /// Начало заметки для карточки. Целиком текст лежит в файле.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Закреплённое висит сверху, пока не открепят: ни срок, ни «Очистить» его не берут.
+    #[serde(default)]
+    pub pinned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,11 +55,15 @@ impl Board {
         JsonFile::open(path, State::default).map(Self)
     }
 
-    pub fn add(&self, item: Item) -> io::Result<()> {
+    pub fn add(&self, mut item: Item) -> io::Result<()> {
         self.0.update(|state| {
             state.done.push_front(item.id.clone());
             state.done.truncate(REMEMBERED);
             // Тот же файл прислали ещё раз: поднимаем наверх, а не кладём второй.
+            item.pinned |= state
+                .items
+                .iter()
+                .any(|old| old.path == item.path && old.pinned);
             state.items.retain(|old| old.path != item.path);
             state.items.push_front(item);
         })
@@ -69,13 +76,27 @@ impl Board {
 
     pub fn items(&self) -> Vec<Item> {
         let now = now_ms();
+        let mut items: Vec<Item> = self.0.read(|state| {
+            let shown = state.items.iter().filter(|item| is_fresh(item, now));
+            shown.filter(|item| item.path.exists()).cloned().collect()
+        });
+        // Сортировка устойчивая: внутри закреплённых и остальных порядок прежний.
+        items.sort_by_key(|item| !item.pinned);
+        items
+    }
+
+    pub fn toggle_pin(&self, id: &str) -> io::Result<()> {
+        self.0.update(|state| {
+            if let Some(item) = state.items.iter_mut().find(|item| item.id == id) {
+                item.pinned = !item.pinned;
+            }
+        })
+    }
+
+    pub fn pinned_paths(&self) -> Vec<PathBuf> {
         self.0.read(|state| {
-            state
-                .items
-                .iter()
-                .filter(|item| is_fresh(item, now) && item.path.exists())
-                .cloned()
-                .collect()
+            let pinned = state.items.iter().filter(|item| item.pinned);
+            pinned.map(|item| item.path.clone()).collect()
         })
     }
 
@@ -93,7 +114,8 @@ impl Board {
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        self.0.update(|state| state.items.clear())
+        self.0
+            .update(|state| state.items.retain(|item| item.pinned))
     }
 
     /// Убирает просроченное. Возвращает, изменилось ли что-то на экране.
@@ -112,7 +134,7 @@ impl Board {
 }
 
 fn is_fresh(item: &Item, now: u64) -> bool {
-    now.saturating_sub(item.received_at) < LIFETIME_MS
+    item.pinned || now.saturating_sub(item.received_at) < LIFETIME_MS
 }
 
 pub fn now_ms() -> u64 {
@@ -142,6 +164,7 @@ mod tests {
             received_at,
             size: 1,
             text: None,
+            pinned: false,
         }
     }
 
@@ -165,6 +188,27 @@ mod tests {
         assert!(board.sweep().unwrap());
         assert!(!board.sweep().unwrap());
         assert!(old.path.exists() && board.is_done("1"));
+    }
+
+    #[test]
+    fn pinned_outlives_everything_and_stays_on_top() {
+        let (dir, board) = board();
+        let old = item(&dir, "1", "a.jpg", now_ms() - LIFETIME_MS * 9);
+        board.add(old.clone()).unwrap();
+        board.toggle_pin("1").unwrap();
+        board.add(item(&dir, "2", "b.jpg", now_ms())).unwrap();
+        let ids = |board: &Board| board.items().into_iter().map(|i| i.id).collect::<Vec<_>>();
+        assert_eq!(ids(&board), ["1", "2"]);
+        assert!(!board.sweep().unwrap());
+        board.clear().unwrap();
+        assert_eq!(ids(&board), ["1"]);
+        assert_eq!(board.pinned_paths(), [old.path.clone()]);
+        // Прислали тот же файл ещё раз — остаётся закреплённым.
+        board.add(item(&dir, "3", "a.jpg", now_ms())).unwrap();
+        assert!(board.items()[0].pinned);
+        board.toggle_pin("3").unwrap();
+        board.clear().unwrap();
+        assert!(board.items().is_empty());
     }
 
     #[test]

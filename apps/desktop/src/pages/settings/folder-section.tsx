@@ -8,12 +8,11 @@ import { TextButton } from "./text-button";
 interface FolderSectionProps {
   settings: Settings;
   busy: boolean;
-  fault: string | null;
   onChoose: () => void;
   onGather: () => void;
 }
 
-export function FolderSection({ settings, busy, fault, onChoose, onGather }: FolderSectionProps) {
+export function FolderSection({ settings, busy, onChoose, onGather }: FolderSectionProps) {
   const { folder, missingFolder, leftBehind } = settings;
 
   return (
@@ -45,7 +44,6 @@ export function FolderSection({ settings, busy, fault, onChoose, onGather }: Fol
           </TextButton>
         </p>
       )}
-      {fault && <p className="text-sm text-amber">Не получилось: {fault}</p>}
     </Section>
   );
 }

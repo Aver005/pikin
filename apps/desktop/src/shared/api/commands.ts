@@ -10,6 +10,7 @@ export interface BoardItem {
   size: number;
   /** Начало заметки. */
   text?: string;
+  pinned: boolean;
 }
 
 /** Физические пиксели от угла окна. */
@@ -23,6 +24,9 @@ export interface Rect {
 export type KeepDays = 1 | 7 | 30 | null;
 
 export interface Settings {
+  name: string;
+  /** `Ctrl+Alt+Space`. `null` — сочетание выключено. */
+  hotkey: string | null;
   folder: string;
   /** Выбранная папка недоступна, пока сохраняем в `folder`. */
   missingFolder: string | null;
@@ -39,12 +43,16 @@ export const commands = {
   boardItems: () => invoke<BoardItem[]>("board_items"),
   copyItem: (id: string) => invoke<void>("copy_item", { id }),
   openItem: (id: string) => invoke<void>("open_item", { id }),
+  togglePin: (id: string) => invoke<void>("toggle_pin", { id }),
+  dragItem: (id: string) => invoke<void>("drag_item", { id }),
   clearBoard: () => invoke<void>("clear_board"),
   openFolder: () => invoke<void>("open_folder"),
   invite: () => invoke<{ qr: string }>("invite"),
   placeBoard: (rect: Rect) => invoke<void>("place_board", { rect }),
   cancelPicker: () => invoke<void>("cancel_picker"),
   settings: () => invoke<Settings>("settings_view"),
+  setName: (name: string) => invoke<void>("set_name", { name }),
+  setHotkey: (keys: string | null) => invoke<void>("set_hotkey", { keys }),
   chooseFolder: () => invoke<void>("choose_folder"),
   gatherFiles: () => invoke<void>("gather_files"),
   setKeepDays: (days: KeepDays) => invoke<void>("set_keep_days", { days }),

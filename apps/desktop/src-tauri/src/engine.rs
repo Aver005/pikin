@@ -172,6 +172,7 @@ impl Engine {
             received_at: now_ms(),
             size,
             text,
+            pinned: false,
         };
         self.board.add(item.clone())?;
         (self.emit)(Event::BoardChanged);

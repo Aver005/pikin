@@ -19,7 +19,7 @@ use tauri_plugin_autostart::ManagerExt;
 use crate::{
     board::Item,
     engine::Engine,
-    explorer, pictures,
+    explorer, hotkey, pictures,
     settings::BoardRect,
     windows_ui::{self, BOARD},
 };
@@ -39,7 +39,58 @@ pub fn board_items(engine: Shared) -> Vec<Item> {
 #[tauri::command]
 pub async fn copy_item(app: AppHandle, engine: Shared<'_>, id: String) -> Reply<()> {
     let item = engine.board.find(&id).ok_or("файла уже нет")?;
-    copy(&app, item).await.map(drop).map_err(tell)
+    copy(&app, item).await.map_err(tell)?;
+    // Скопировали с поднятой доски — дальше вставлять, и доска только загораживает.
+    windows_ui::peek(&app, false).map_err(tell)
+}
+
+#[tauri::command]
+pub fn toggle_pin(app: AppHandle, engine: Shared, id: String) -> Reply<()> {
+    engine.board.toggle_pin(&id).map_err(tell)?;
+    windows_ui::refresh_board(&app).map_err(tell)
+}
+
+#[tauri::command]
+pub fn drag_item(app: AppHandle, engine: Shared, id: String) -> Reply<()> {
+    let item = engine.board.find(&id).ok_or("файла уже нет")?;
+    let main = app.clone();
+    app.run_on_main_thread(move || {
+        let Some(board) = main.get_webview_window(BOARD) else {
+            return;
+        };
+        let dragged = board
+            .hwnd()
+            .map_err(io::Error::other)
+            .and_then(|owner| explorer::drag(owner, &item));
+        if let Err(error) = dragged {
+            eprintln!("не перетащилось: {error}");
+        }
+        let _ = windows_ui::peek(&main, false);
+    })
+    .map_err(tell)
+}
+
+/// Телефон спрашивает имя каждые несколько секунд, так что на нём оно сменится само.
+#[tauri::command]
+pub fn set_name(engine: Shared, name: String) -> Reply<()> {
+    let name: String = name.trim().chars().take(MAX_NAME).collect();
+    if name.is_empty() {
+        return Err("имя пустое".into());
+    }
+    engine
+        .settings
+        .update(|settings| settings.name = name)
+        .map_err(tell)
+}
+
+#[tauri::command]
+pub fn set_hotkey(app: AppHandle, engine: Shared, keys: Option<String>) -> Reply<()> {
+    let old = engine.settings.read(|settings| settings.hotkey.clone());
+    hotkey::set(&app, old.as_deref(), keys.as_deref())?;
+    engine
+        .settings
+        .update(|settings| settings.hotkey = keys)
+        .map_err(tell)
 }
 
 /// Двойной щелчок: файл открывает его программа, заметку из одной ссылки — браузер.
@@ -76,11 +127,14 @@ pub fn open_folder(engine: Shared) -> Reply<()> {
     show_folder(&engine.folder()).map_err(tell)
 }
 
+const MAX_NAME: usize = 40;
 const KEEP_CHOICES: [u32; 3] = [1, 7, 30];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    name: String,
+    hotkey: Option<String>,
     folder: PathBuf,
     /// Выбранная папка недоступна, пока принимаем в `folder`.
     missing_folder: Option<PathBuf>,
@@ -109,6 +163,8 @@ pub fn settings_view(app: AppHandle, engine: Shared) -> SettingsView {
     let (settings, folder) = (engine.settings.get(), engine.folder());
     let left = engine.ledger.outside(&folder);
     SettingsView {
+        name: settings.name,
+        hotkey: settings.hotkey,
         missing_folder: (settings.folder != folder).then_some(settings.folder),
         keep_days: settings.keep_days,
         due: KEEP_CHOICES

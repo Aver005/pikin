@@ -23,6 +23,8 @@ export function useBoard() {
     setNote({ id, text });
     timer.current = window.setTimeout(() => setNote(null), ms);
   };
+  const [peeking, setPeeking] = useState(false);
+  useAppEvent("board-peek", setPeeking);
   useAppEvent("in-clipboard", (id) => show(id, "В буфере, жми Ctrl+V", NOTE_MS.arrived));
 
   const copy = (id: string) =>
@@ -31,5 +33,5 @@ export function useBoard() {
       () => show(id, "Не скопировалось", NOTE_MS.arrived),
     );
 
-  return { items, note, copy };
+  return { items, note, peeking, copy };
 }
