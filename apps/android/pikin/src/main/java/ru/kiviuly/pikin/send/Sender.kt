@@ -37,7 +37,7 @@ sealed interface Sending {
     data class Stuck(val computer: String, val reason: Reason) : Sending
 }
 
-enum class Reason { Silent, Stranger, DiskFull }
+enum class Reason { Silent, Stranger, DiskFull, RelayFull, TooBig }
 
 // После обрыва комп до 10 секунд держит файл за старым подключением, меньше ждать нет смысла.
 private val PAUSES = longArrayOf(1000, 2000, 4000, 6000)
@@ -81,6 +81,8 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
                 Outcome.Silent -> return stop(computer, Reason.Silent)
                 Outcome.Stranger -> return stop(computer, Reason.Stranger)
                 Outcome.DiskFull -> return stop(computer, Reason.DiskFull)
+                Outcome.RelayFull -> return stop(computer, Reason.RelayFull)
+                Outcome.TooBig -> return stop(computer, Reason.TooBig)
             }
             finish(parcel)
         }
@@ -97,12 +99,18 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
 
     fun seen() { sending.value = Sending.Idle }
 
+    /** Убирает посылку, на которой встали, чтобы пошли остальные. */
+    fun skip() {
+        outbox.next()?.let(::finish)
+        seen()
+    }
+
     private fun stop(computer: Computer, reason: Reason): Boolean {
         sending.value = Sending.Stuck(computer.name, reason)
         return false
     }
 
-    private enum class Outcome { Delivered, Stored, Gone, Silent, Stranger, DiskFull }
+    private enum class Outcome { Delivered, Stored, Gone, Silent, Stranger, DiskFull, RelayFull, TooBig }
 
     private suspend fun deliver(parcel: Parcel, computer: Computer, onShare: (Float) -> Unit): Outcome {
         val link = PcLink(computer.cert, computer.token)
@@ -138,7 +146,8 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
                 } catch (error: PcRefused) {
                     Log.w(TAG, "посылка ${parcel.id}", error)
                     if (error.status == 401) return Outcome.Stranger
-                    if (error.status == 507) return Outcome.DiskFull
+                    if (error.status == 507) return if (error.code == "full") Outcome.RelayFull else Outcome.DiskFull
+                    if (error.status == 413) return Outcome.TooBig
                 } catch (error: IOException) {
                     Log.w(TAG, "посылка ${parcel.id}, неудача ${failures + 1}", error)
                 }

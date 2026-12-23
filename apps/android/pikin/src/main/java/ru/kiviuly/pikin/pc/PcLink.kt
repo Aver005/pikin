@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InputStream
@@ -138,7 +139,9 @@ class PcLink(cert: String, private val token: String? = null) {
 
     private fun Label.encode() = toJson().toString().toByteArray().base64()
 
-    private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) { work() }
+    private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) {
+        try { work() } catch (error: JSONException) { throw IOException("комп ответил не то", error) }
+    }
 
     /** [relayMark] — отпечаток связки на сервере, [waiting] — сколько файлов комп приготовил телефону. */
     data class Found(val address: String, val name: String, val addresses: List<String>, val relayMark: String?, val waiting: Int)

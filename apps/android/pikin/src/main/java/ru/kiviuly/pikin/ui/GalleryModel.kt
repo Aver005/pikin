@@ -258,6 +258,11 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
         SendJob.start(getApplication())
     }
 
+    fun skip() {
+        pikin.sender.skip()
+        resumeQueue()
+    }
+
     fun dropQueue() {
         pikin.outbox.clear()
         pikin.sender.seen()

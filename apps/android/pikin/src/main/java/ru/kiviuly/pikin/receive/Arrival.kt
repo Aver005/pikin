@@ -35,7 +35,8 @@ fun Context.keep(delivery: Delivery, file: File): Arrival {
     }
     val uri = contentResolver.insert(table, about) ?: throw IOException("память не приняла ${delivery.name}")
     try {
-        contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+        val target = contentResolver.openOutputStream(uri) ?: throw IOException("память не открыла ${delivery.name}")
+        target.use { out -> file.inputStream().use { it.copyTo(out) } }
         contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
     } catch (error: IOException) {
         contentResolver.delete(uri, null, null)

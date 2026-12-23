@@ -2,6 +2,7 @@ package ru.kiviuly.pikin.receive
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,6 +18,7 @@ import ru.kiviuly.pikin.pc.RelayAccess
 import ru.kiviuly.pikin.pc.RelayLink
 import ru.kiviuly.pikin.pc.SEALED_CHUNK
 import ru.kiviuly.pikin.pc.Seal
+import ru.kiviuly.pikin.pc.SealedParcel
 import ru.kiviuly.pikin.pc.Tampered
 import ru.kiviuly.pikin.pc.To
 import ru.kiviuly.pikin.pc.opening
@@ -28,6 +30,7 @@ import java.io.InputStream
 
 private const val TAG = "Pikin"
 private const val REMEMBERED = 300
+private const val STALE_MS = 8L * 24 * 60 * 60 * 1000
 
 /** Забирает то, что комп приготовил телефону: дома прямо у него, вне дома с сервера. */
 class Receiver(private val context: Context, private val computers: Computers) {
@@ -39,11 +42,15 @@ class Receiver(private val context: Context, private val computers: Computers) {
         for (computer in computers.state.value.all) {
             try {
                 arrived += fromHome(computer) ?: computer.relay?.let { fromRelay(it) }.orEmpty()
-            } catch (error: IOException) {
+            } catch (stop: CancellationException) {
+                throw stop
+            } catch (error: Exception) {
+                // Сервер чужой и может ответить чем угодно. Ронять из-за этого приложение нельзя.
                 Log.w(TAG, "приём с ${computer.name}", error)
             }
         }
         if (arrived.isNotEmpty()) context.announce(arrived)
+        dropStale()
     }
 
     /** `null` — комп дома не отвечает. */
@@ -61,18 +68,32 @@ class Receiver(private val context: Context, private val computers: Computers) {
     private suspend fun fromRelay(access: RelayAccess): List<Arrival> {
         val relay = RelayLink(access)
         return relay.inbox().mapNotNull { parcel ->
-            val seal = Seal(access.secret, parcel.id, To.Phone)
-            val delivery = try {
-                Delivery.of(JSONObject(seal.openLabel(parcel.meta).decodeToString())).also { if (sealedSize(it.size) != parcel.size) throw Tampered() }
+            try {
+                fromRelay(relay, parcel, Seal(access.secret, parcel.id, To.Phone))
             } catch (error: Tampered) {
-                Log.w(TAG, "посылку ${parcel.id} не открыть", error)
-                relay.remove(parcel.id)
-                return@mapNotNull null
+                // От повторов она целой не станет, а остальные из-за неё стояли бы.
+                Log.w(TAG, "посылка ${parcel.id} испорчена", error)
+                draft(parcel.id).delete()
+                quietly { relay.remove(parcel.id) }
+                null
             }
-            take(delivery.copy(id = parcel.id)) { from, save ->
-                relay.download(parcel.id, from / CHUNK * SEALED_CHUNK) { sealed -> save(seal.opening(delivery.size, from, sealed)) }
-            }.also { quietly { relay.remove(parcel.id) } }
         }
+    }
+
+    private suspend fun fromRelay(relay: RelayLink, parcel: SealedParcel, seal: Seal): Arrival? {
+        val delivery = Delivery.of(JSONObject(seal.openLabel(parcel.meta).decodeToString())).copy(id = parcel.id)
+        if (sealedSize(delivery.size) != parcel.size) throw Tampered()
+        return take(delivery) { from, save ->
+            relay.download(parcel.id, from / CHUNK * SEALED_CHUNK) { sealed -> save(seal.opening(delivery.size, from, sealed)) }
+        }.also { quietly { relay.remove(parcel.id) } }
+    }
+
+    private fun draft(id: String) = File(File(context.filesDir, "incoming").apply { mkdirs() }, id)
+
+    /** Недокачанное, за которым уже никто не вернётся: на сервере посылка живёт неделю. */
+    private fun dropStale() {
+        val limit = System.currentTimeMillis() - STALE_MS
+        draft("").listFiles()?.filter { it.lastModified() < limit }?.forEach(File::delete)
     }
 
     /** Файл уже у нас. Не дошло «спасибо» — скажем в следующий раз, а человеку сообщить надо сейчас. */
@@ -84,7 +105,7 @@ class Receiver(private val context: Context, private val computers: Computers) {
         if (delivery.id in done) return null
         // Номер пришёл с компа, но именем файла становится здесь, поэтому только безопасные знаки.
         if (!delivery.id.matches(Regex("[A-Za-z0-9_-]{8,64}"))) return null
-        val draft = File(File(context.filesDir, "incoming").apply { mkdirs() }, delivery.id)
+        val draft = draft(delivery.id)
         val have = draft.length()
         if (have < delivery.size) {
             download(have) { input -> FileOutputStream(draft, true).use { input.copyTo(it) } }

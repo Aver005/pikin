@@ -3,7 +3,9 @@ package ru.kiviuly.pikin.pc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -90,5 +92,8 @@ class RelayLink(private val access: RelayAccess) {
         return text
     }
 
-    private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) { work() }
+    // Чужой ответ не по форме — такая же неудача связи, как и обрыв.
+    private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) {
+        try { work() } catch (error: JSONException) { throw IOException("сервер ответил не то", error) }
+    }
 }

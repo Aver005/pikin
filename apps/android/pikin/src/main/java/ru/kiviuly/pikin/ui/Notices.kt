@@ -44,11 +44,13 @@ fun PairingNotice(result: PairResult?, onScan: () -> Unit, onClose: () -> Unit) 
 }
 
 @Composable
-fun StuckNotice(stuck: Sending.Stuck, left: Int, onRetry: () -> Unit, onScan: () -> Unit, onDrop: () -> Unit) {
+fun StuckNotice(stuck: Sending.Stuck, left: Int, onRetry: () -> Unit, onSkip: () -> Unit, onScan: () -> Unit, onDrop: () -> Unit) {
     val drop = Action("Отменить отправку", onDrop)
     when (stuck.reason) {
         Reason.Silent -> Ask("${stuck.computer} пропал", "Осталось отправить: $left. Продолжу с того же места.", Action("Продолжить", onRetry), drop, onClose = {})
         Reason.Stranger -> Ask("${stuck.computer} не узнал телефон", "Подключи его заново по коду с экрана.", Action("Снять код", onScan), drop, onClose = {})
+        Reason.RelayFull -> Ask("На сервере нет места", "Освободится, когда комп заберёт прежние файлы. Дома отправится и так.", Action("Продолжить", onRetry), drop, onClose = {})
+        Reason.TooBig -> Ask("Файл велик для сервера", "Его можно отправить дома, по Wi-Fi. Остальные пошлю сейчас.", Action("Пропустить его", onSkip), drop, onClose = {})
         Reason.DiskFull -> Ask("На компе не записалось", "Похоже, кончилось место. Освободи его и продолжи.", Action("Продолжить", onRetry), drop, onClose = {})
     }
 }

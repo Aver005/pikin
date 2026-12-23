@@ -95,7 +95,7 @@ fun GalleryScreen(model: GalleryModel, onScan: () -> Unit, onAllowFiles: () -> U
         is Notice.Offline -> OfflineNotice(notice, { model.notice = null; model.send() }, model::sendTo) { model.notice = null }
         is Notice.Forgotten -> ForgottenNotice(notice.computer, { model.notice = null; onScan() }) { model.notice = null }
         is Notice.Pairing -> PairingNotice(notice.result, { model.notice = null; onScan() }) { model.notice = null }
-        null -> (sending as? Sending.Stuck)?.let { StuckNotice(it, model.queued(), model::retry, onScan, model::dropQueue) }
+        null -> (sending as? Sending.Stuck)?.let { StuckNotice(it, model.queued(), model::retry, model::skip, onScan, model::dropQueue) }
     }
 }
 

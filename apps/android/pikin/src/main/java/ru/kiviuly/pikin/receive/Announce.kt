@@ -6,11 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import ru.kiviuly.pikin.CopyActivity
 import ru.kiviuly.pikin.GalleryActivity
 import ru.kiviuly.pikin.R
 import ru.kiviuly.pikin.ui.putInClipboard
 
 private const val CHANNEL = "pikin-arrived"
+/** Больше система между экранами не передаёт. Целиком текст уже в буфере. */
+private const val LONGEST = 100_000
 
 /** Говорит, что прилетело. Одиночный текст сразу кладёт в буфер, как комп кладёт одиночное фото. */
 fun Context.announce(arrived: List<Arrival>) {
@@ -20,7 +23,9 @@ fun Context.announce(arrived: List<Arrival>) {
     notices.createNotificationChannel(NotificationChannel(CHANNEL, "Прилетело с компа", NotificationManager.IMPORTANCE_DEFAULT))
     val tap = when (single) {
         is Arrival.Saved -> Intent(Intent.ACTION_VIEW).setDataAndType(single.uri, single.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        else -> Intent(this, GalleryActivity::class.java)
+        // Не легло в буфер само — ляжет по нажатию.
+        is Arrival.Text -> Intent(this, CopyActivity::class.java).putExtra(CopyActivity.TEXT, single.text.take(LONGEST))
+        null -> Intent(this, GalleryActivity::class.java)
     }
     val title = when (single) {
         is Arrival.Text -> "Текст с компа уже в буфере"

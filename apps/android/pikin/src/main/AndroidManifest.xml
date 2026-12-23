@@ -56,6 +56,14 @@
             android:theme="@style/Pikin.Share" />
 
         <activity
+            android:name=".CopyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@style/Pikin.Share" />
+
+        <activity
             android:name=".ScanActivity"
             android:exported="false"
             android:screenOrientation="portrait"
