@@ -126,7 +126,8 @@ fn react(app: &AppHandle, event: Event) {
             async_runtime::spawn(async move {
                 let id = item.id.clone();
                 match commands::copy(&app, item).await {
-                    Ok(()) => drop(app.emit("in-clipboard", id)),
+                    Ok(true) => drop(app.emit("in-clipboard", id)),
+                    Ok(false) => {}
                     Err(error) => eprintln!("буфер обмена: {error}"),
                 }
             });

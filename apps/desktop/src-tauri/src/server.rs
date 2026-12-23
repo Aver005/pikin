@@ -9,7 +9,7 @@ use std::{
 use axum::{
     Json, Router,
     body::Body,
-    extract::{ConnectInfo, Path, Query, Request, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, Request, State},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     middleware::{self, Next},
     response::{IntoResponse, Response},
@@ -26,6 +26,8 @@ use crate::{
 };
 
 const MAX_LABEL: usize = 80;
+/// Сюда стучатся незнакомцы: больше пары килобайт памяти им не даём.
+const MAX_PAIR_BODY: usize = 4096;
 
 pub async fn serve(core: Arc<Engine>, listener: TcpListener) -> io::Result<()> {
     let tls =
@@ -47,7 +49,10 @@ pub fn router(core: Arc<Engine>) -> Router {
         .route("/v1/hello", get(hello))
         .route("/v1/files/{id}", get(progress).put(receive))
         .route_layer(middleware::from_fn_with_state(core.clone(), known_phone))
-        .route("/v1/pair", post(pair))
+        .route(
+            "/v1/pair",
+            post(pair).layer(DefaultBodyLimit::max(MAX_PAIR_BODY)),
+        )
         .layer(middleware::from_fn(from_home))
         .with_state(core)
 }

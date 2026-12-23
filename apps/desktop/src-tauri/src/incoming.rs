@@ -5,7 +5,7 @@ use std::{
     fs, io,
     io::Read,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -59,6 +59,8 @@ pub struct Incoming {
     folder: PathBuf,
     parts: PathBuf,
     busy: Mutex<HashSet<String>>,
+    /// Имя выбирают по очереди: иначе два «a.jpg» займут одно место и первый пропадёт.
+    naming: Arc<Mutex<()>>,
 }
 
 impl Incoming {
@@ -71,6 +73,7 @@ impl Incoming {
             folder,
             parts,
             busy: Mutex::default(),
+            naming: Arc::default(),
         })
     }
 
@@ -127,16 +130,21 @@ impl Incoming {
         }
         file.sync_all().await?;
         let file = file.into_std().await;
-        if let Some(taken) = meta.taken_at {
+        let taken = meta.taken_at.map(Duration::from_millis);
+        if let Some(taken) = taken.and_then(|taken| UNIX_EPOCH.checked_add(taken)) {
             // Дата съёмки — приятная мелочь: не поставилась, файл всё равно принимаем.
-            let _ = file.set_modified(UNIX_EPOCH + Duration::from_millis(taken));
+            let _ = file.set_modified(taken);
         }
         drop(file);
 
         let (folder, name) = (self.folder.clone(), file_name::clean(&meta.name));
-        let path = tokio::task::spawn_blocking(move || place(&part, &folder, &name))
-            .await
-            .map_err(io::Error::other)??;
+        let naming = self.naming.clone();
+        let path = tokio::task::spawn_blocking(move || {
+            let _turn = naming.lock().unwrap();
+            place(&part, &folder, &name)
+        })
+        .await
+        .map_err(io::Error::other)??;
         Ok(Received::Whole(path))
     }
 
@@ -181,7 +189,8 @@ impl Drop for Turn<'_> {
 /// Переносит готовый файл в папку. Точная копия под тем же именем второй раз не ложится.
 fn place(part: &Path, folder: &Path, name: &str) -> io::Result<PathBuf> {
     let named = folder.join(name);
-    if named.is_file() && same_content(part, &named)? {
+    // Не прочитали старый файл — считаем другим и кладём новый рядом.
+    if named.is_file() && same_content(part, &named).unwrap_or(false) {
         fs::remove_file(part)?;
         return Ok(named);
     }
@@ -325,6 +334,43 @@ mod tests {
             whole(&incoming, ID2, "a.jpg", "diff").await,
             dir.path().join("a (2).jpg")
         );
+    }
+
+    #[tokio::test]
+    async fn absurd_date_does_not_lose_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Incoming::open(dir.path().into()).unwrap();
+        let meta = FileMeta {
+            taken_at: Some(u64::MAX),
+            ..meta("a.jpg", 3)
+        };
+        let result = incoming.append(ID, &meta, 0, body("abc")).await.unwrap();
+        assert!(matches!(result, Received::Whole(path) if path.exists()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn namesakes_arriving_together_all_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let incoming = Arc::new(Incoming::open(dir.path().into()).unwrap());
+        let tasks: Vec<_> = (0..24u8)
+            .map(|n| {
+                let incoming = incoming.clone();
+                tokio::spawn(async move {
+                    let body = stream::iter([Ok::<_, Infallible>(Bytes::from(vec![n; 9]))]);
+                    incoming
+                        .append(&format!("transfer-{n}"), &meta("a.jpg", 9), 0, body)
+                        .await
+                })
+            })
+            .collect();
+        for task in tasks {
+            assert!(matches!(task.await.unwrap(), Ok(Received::Whole(_))));
+        }
+        let files = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_file());
+        assert_eq!(files.count(), 24);
     }
 
     #[test]

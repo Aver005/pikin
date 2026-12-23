@@ -1,6 +1,7 @@
 //! Связка с телефоном: одноразовый код живёт в QR пять минут и сгорает после первого входа.
 
 use std::{
+    io,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -31,15 +32,22 @@ impl Pairing {
         *self.0.lock().unwrap() = None;
     }
 
-    pub fn redeem(&self, code: &str) -> bool {
+    /// Код сгорает, только когда `save` удался: иначе на экране остался бы мёртвый QR.
+    pub fn redeem<T>(
+        &self,
+        code: &str,
+        save: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         let mut slot = self.0.lock().unwrap();
         let valid = slot
             .as_ref()
             .is_some_and(|o| o.expires > Instant::now() && o.code_hash == secret::hash(code));
-        if valid {
-            *slot = None;
+        if !valid {
+            return Ok(None);
         }
-        valid
+        let saved = save()?;
+        *slot = None;
+        Ok(Some(saved))
     }
 }
 
@@ -47,13 +55,29 @@ impl Pairing {
 mod tests {
     use super::*;
 
+    fn redeem(pairing: &Pairing, code: &str) -> bool {
+        pairing.redeem(code, || Ok(())).unwrap().is_some()
+    }
+
+    #[test]
+    fn code_survives_a_failed_save() {
+        let pairing = Pairing::default();
+        let code = pairing.offer();
+        assert!(
+            pairing
+                .redeem(&code, || Err::<(), _>(io::Error::other("диск")))
+                .is_err()
+        );
+        assert!(redeem(&pairing, &code));
+    }
+
     #[test]
     fn code_works_once() {
         let pairing = Pairing::default();
         let code = pairing.offer();
-        assert!(!pairing.redeem("чужой"));
-        assert!(pairing.redeem(&code));
-        assert!(!pairing.redeem(&code));
+        assert!(!redeem(&pairing, "чужой"));
+        assert!(redeem(&pairing, &code));
+        assert!(!redeem(&pairing, &code));
     }
 
     #[test]
@@ -61,8 +85,8 @@ mod tests {
         let pairing = Pairing::default();
         let old = pairing.offer();
         let new = pairing.offer();
-        assert!(!pairing.redeem(&old));
-        assert!(pairing.redeem(&new));
+        assert!(!redeem(&pairing, &old));
+        assert!(redeem(&pairing, &new));
     }
 
     #[test]
@@ -70,9 +94,9 @@ mod tests {
         let pairing = Pairing::default();
         let code = pairing.offer();
         pairing.0.lock().unwrap().as_mut().unwrap().expires = Instant::now();
-        assert!(!pairing.redeem(&code));
+        assert!(!redeem(&pairing, &code));
         let code = pairing.offer();
         pairing.cancel();
-        assert!(!pairing.redeem(&code));
+        assert!(!redeem(&pairing, &code));
     }
 }

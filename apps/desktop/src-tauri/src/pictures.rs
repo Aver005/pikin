@@ -108,18 +108,25 @@ fn header(width: i32, height: i32, bits: u16) -> BITMAPINFOHEADER {
 }
 
 /// Кладёт сразу изображение и файл: чат возьмёт картинку, Проводник — файл.
-pub fn copy(item: &Item, owner: isize) -> io::Result<()> {
+///
+/// Большое фото разбирается секунду. Если за это время попросили другое, `wanted` вернёт
+/// `false`, и старое уже не затрёт новое. Ответ — легло ли фото в буфер.
+pub fn copy(item: &Item, owner: isize, wanted: impl Fn() -> bool) -> io::Result<bool> {
     let image = (item.kind == Kind::Image)
         .then(|| dib(&item.path))
         .and_then(Result::ok);
     let files = file_list(&item.path);
     // Владелец обязателен: без него Windows не даёт положить данные после очистки.
     let _open = Clipboard::open(HWND(owner as _))?;
+    if !wanted() {
+        return Ok(false);
+    }
     unsafe { EmptyClipboard()? };
     if let Some(image) = image {
         put(CF_DIB, &image)?;
     }
-    put(CF_HDROP, &files)
+    put(CF_HDROP, &files)?;
+    Ok(true)
 }
 
 fn dib(path: &Path) -> io::Result<Vec<u8>> {
@@ -175,7 +182,9 @@ fn put(format: CLIPBOARD_FORMAT, bytes: &[u8]) -> io::Result<()> {
         let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
         let target = GlobalLock(memory);
         if target.is_null() {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            let _ = GlobalFree(Some(memory));
+            return Err(error);
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), target.cast(), bytes.len());
         let _ = GlobalUnlock(memory);

@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::{board::Board, pictures};
+use crate::{board::Board, pictures, secret};
 
 pub fn load(cache: &Path, board: &Board, id: &str) -> io::Result<Vec<u8>> {
     // Номер ищем среди своих записей и только потом превращаем в имя файла.
@@ -16,7 +16,10 @@ pub fn load(cache: &Path, board: &Board, id: &str) -> io::Result<Vec<u8>> {
     }
     let bytes = pictures::thumbnail(&item.path)?;
     fs::create_dir_all(cache)?;
-    fs::write(ready, &bytes)?;
+    // Через временный файл: обрезанное превью показывалось бы целые сутки.
+    let draft = cache.join(format!("{}.{}.tmp", item.id, secret::random()));
+    fs::write(&draft, &bytes)?;
+    fs::rename(draft, ready)?;
     Ok(bytes)
 }
 

@@ -70,19 +70,21 @@ impl Engine {
 
     /// Меняет одноразовый код на постоянный ключ. Повторная связка заменяет прежний ключ.
     pub fn pair(&self, code: &str, id: String, name: String) -> io::Result<Option<String>> {
-        if !self.pairing.redeem(code) {
-            return Ok(None);
-        }
         let token = secret::random();
         let phone = Phone {
             id,
             name,
             token_hash: secret::hash(&token),
         };
-        self.settings.update(|settings| {
-            settings.phones.retain(|old| old.id != phone.id);
-            settings.phones.push(phone);
+        let paired = self.pairing.redeem(code, || {
+            self.settings.update(|settings| {
+                settings.phones.retain(|old| old.id != phone.id);
+                settings.phones.push(phone);
+            })
         })?;
+        if paired.is_none() {
+            return Ok(None);
+        }
         (self.emit)(Event::PhoneAdded);
         Ok(Some(token))
     }

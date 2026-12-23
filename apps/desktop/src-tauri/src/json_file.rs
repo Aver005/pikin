@@ -2,6 +2,7 @@
 
 use std::{
     fs, io,
+    io::Write,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -16,12 +17,13 @@ pub struct JsonFile<T> {
 impl<T: Serialize + DeserializeOwned + Clone> JsonFile<T> {
     pub fn open(path: PathBuf, default: impl FnOnce() -> T) -> io::Result<Self> {
         let value = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let value = default();
-                save(&path, &value)?;
-                value
-            }
+            Ok(bytes) => serde_json::from_slice(&bytes).or_else(|error| {
+                // Битый файл откладываем и живём дальше: не запуститься совсем хуже.
+                eprintln!("{} не читается: {error}", path.display());
+                fs::rename(&path, path.with_extension("broken"))?;
+                fresh(&path, default)
+            })?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => fresh(&path, default)?,
             Err(error) => return Err(error),
         };
         Ok(Self {
@@ -49,11 +51,37 @@ impl<T: Serialize + DeserializeOwned + Clone> JsonFile<T> {
     }
 }
 
+fn fresh<T: Serialize>(path: &Path, default: impl FnOnce() -> T) -> io::Result<T> {
+    let value = default();
+    save(path, &value)?;
+    Ok(value)
+}
+
 fn save<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
     let draft = path.with_extension("tmp");
-    fs::write(&draft, serde_json::to_vec_pretty(value)?)?;
+    let mut file = fs::File::create(&draft)?;
+    file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    file.sync_all()?;
+    drop(file);
     fs::rename(draft, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_file_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        fs::write(&path, [0; 40]).unwrap();
+        let file = JsonFile::open(path.clone(), || 7).unwrap();
+        assert_eq!(file.get(), 7);
+        assert!(path.with_extension("broken").exists());
+        file.update(|value| *value = 8).unwrap();
+        assert_eq!(JsonFile::open(path, || 0).unwrap().get(), 8);
+    }
 }

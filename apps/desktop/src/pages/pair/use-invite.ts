@@ -17,14 +17,22 @@ export function useInvite(): Invite {
 
   useEffect(() => {
     if (paired) return;
+    // Ответ мог опоздать: телефон уже подключился, и старый QR показывать нельзя.
+    let live = true;
+    const show = (next: Invite) => {
+      if (live) setInvite(next);
+    };
     const load = () =>
       void commands.invite().then(
-        ({ qr }) => setInvite({ step: "ready", qr }),
-        (reason: unknown) => setInvite({ step: "failed", reason: String(reason) }),
+        ({ qr }) => show({ step: "ready", qr }),
+        (reason: unknown) => show({ step: "failed", reason: String(reason) }),
       );
     load();
     const timer = setInterval(load, REFRESH_MS);
-    return () => clearInterval(timer);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
   }, [paired]);
   useAppEvent("phone-added", () => setInvite({ step: "paired" }));
 
