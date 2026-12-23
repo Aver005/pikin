@@ -37,13 +37,20 @@ class PcLink(cert: String, private val token: String? = null) {
         .apply { init(null, arrayOf(OnlyThisCertificate(cert)), SecureRandom()) }
         .socketFactory
 
-    /** Стучимся по всем адресам сразу и берём первый ответивший. `null` — комп не нашли. */
+    /**
+     * Стучимся по всем адресам сразу и берём первый ответивший. `null` — комп молчит.
+     * Комп ответил, но нас не узнал — [PcRefused].
+     */
     suspend fun reach(addresses: List<String>): Found? {
-        val answers = Channel<Found?>(addresses.size)
+        val answers = Channel<Result<Found>>(addresses.size)
         addresses.forEach { address ->
-            background.launch { answers.trySend(runCatching { hello(address) }.getOrNull()) }
+            background.launch { answers.trySend(runCatching { hello(address) }) }
         }
-        repeat(addresses.size) { answers.receive()?.let { return it } }
+        var refusal: PcRefused? = null
+        repeat(addresses.size) {
+            answers.receive().onSuccess { return it }.onFailure { if (it is PcRefused && it.status == 401) refusal = it }
+        }
+        refusal?.let { throw it }
         return null
     }
 

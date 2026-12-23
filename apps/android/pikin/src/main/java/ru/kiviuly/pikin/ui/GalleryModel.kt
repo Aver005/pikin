@@ -16,20 +16,26 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.kiviuly.pikin.PairResult
 import ru.kiviuly.pikin.Pikin
+import ru.kiviuly.pikin.media.Library
 import ru.kiviuly.pikin.media.Shot
 import ru.kiviuly.pikin.media.lightSize
 import ru.kiviuly.pikin.media.watchLibrary
 import ru.kiviuly.pikin.pc.Computer
 import ru.kiviuly.pikin.pc.Invite
 import ru.kiviuly.pikin.pc.PcLink
+import ru.kiviuly.pikin.pc.PcRefused
 import ru.kiviuly.pikin.send.Parcel
 import ru.kiviuly.pikin.send.SendJob
 import java.util.UUID
 
 enum class Tab { Feed, Albums, Favorites }
 
+enum class Presence { Online, Silent, Stranger }
+
 sealed interface Notice {
     data class Offline(val computer: Computer, val other: Computer?) : Notice
+    /** На компе забыли этот телефон. */
+    data class Forgotten(val computer: Computer) : Notice
     data class Pairing(val result: PairResult?) : Notice
 }
 
@@ -38,14 +44,14 @@ private const val PRESENCE_EVERY_MS = 8000L
 class GalleryModel(app: Application) : AndroidViewModel(app) {
     private val pikin = Pikin.of(app)
     private val prefs = app.getSharedPreferences("pikin", Context.MODE_PRIVATE)
-    private var library: Job? = null
+    private var watching: Job? = null
 
     val computers = pikin.computers.state
     val sending = pikin.sender.state
     val thumbs = pikin.thumbs
 
     /** `null` — ещё читаем память телефона. */
-    var shots by mutableStateOf<List<Shot>?>(null)
+    var library by mutableStateOf<Library?>(null)
         private set
     var tab by mutableStateOf(Tab.Feed)
         private set
@@ -61,7 +67,7 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     var touched by mutableStateOf<Long?>(null)
         private set
     var opened by mutableStateOf<Shot?>(null)
-    var online by mutableStateOf<Map<String, Boolean>>(emptyMap())
+    var presence by mutableStateOf<Map<String, Presence>>(emptyMap())
         private set
     var checking by mutableStateOf(false)
         private set
@@ -70,21 +76,14 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     private val brush get() = if (lightBrush) Mark.Light else Mark.Full
 
     fun watch() {
-        library?.cancel()
-        library = viewModelScope.launch { getApplication<Application>().watchLibrary().collect(::accept) }
+        watching?.cancel()
+        watching = viewModelScope.launch { getApplication<Application>().watchLibrary().collect(::accept) }
     }
 
     // Удалённые из памяти телефона снимки не должны остаться в выделении.
-    private fun accept(fresh: List<Shot>) {
-        shots = fresh
-        val alive = fresh.mapTo(HashSet(), Shot::id)
-        if (selection.marks.keys.any { it !in alive }) selection = Selection(selection.marks.filterKeys { it in alive })
-    }
-
-    fun visible(all: List<Shot>): List<Shot> = when {
-        albumId != null -> all.filter { it.albumId == albumId }
-        tab == Tab.Favorites -> all.filter { it.albumId in favorites }
-        else -> all
+    private fun accept(fresh: Library) {
+        library = fresh
+        if (selection.marks.keys.any { it !in fresh.byId }) selection = Selection(selection.marks.filterKeys { it in fresh.byId })
     }
 
     fun open(next: Tab) { tab = next; albumId = null }
@@ -102,15 +101,9 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     fun drag(base: Selection, ids: List<Long>) { selection = base.paint(ids, brush); touched = null }
     fun clearSelection() { selection = Selection(); touched = null }
 
-    fun selectedBytes(): Long {
-        val marks = selection.marks
-        return shots.orEmpty().sumOf { shot ->
-            when (marks[shot.id]) {
-                Mark.Full -> shot.size
-                Mark.Light -> shot.lightSize()
-                null -> 0L
-            }
-        }
+    fun selectedBytes(): Long = selection.marks.entries.sumOf { (id, mark) ->
+        val shot = library?.byId?.get(id) ?: return@sumOf 0L
+        if (mark == Mark.Light) shot.lightSize() else shot.size
     }
 
     fun choose(id: String) = pikin.computers.choose(id)
@@ -124,28 +117,32 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun lookAround() = coroutineScope {
-        online = computers.value.all.map { pc -> async { pc.id to isOnline(pc) } }.awaitAll().toMap()
+        presence = computers.value.all.map { pc -> async { pc.id to look(pc) } }.awaitAll().toMap()
     }
 
-    private suspend fun isOnline(computer: Computer): Boolean {
-        val found = PcLink(computer.cert, computer.token).reach(computer.addresses) ?: return false
-        pikin.computers.refresh(computer.id, found.name, found.addresses)
-        return true
+    private suspend fun look(computer: Computer): Presence = try {
+        val found = PcLink(computer.cert, computer.token).reach(computer.addresses)
+        if (found == null) Presence.Silent else {
+            pikin.computers.refresh(computer.id, found.name, found.addresses)
+            Presence.Online
+        }
+    } catch (refused: PcRefused) {
+        Presence.Stranger
     }
 
     fun send() {
         val computer = computers.value.chosen ?: return
         if (selection.size == 0 || checking) return
         viewModelScope.launch {
-            if (online[computer.id] != true) {
+            if (presence[computer.id] != Presence.Online) {
                 checking = true
                 lookAround()
                 checking = false
             }
-            if (online[computer.id] == true) {
-                enqueue(computer)
-            } else {
-                notice = Notice.Offline(computer, computers.value.all.firstOrNull { online[it.id] == true })
+            when (presence[computer.id]) {
+                Presence.Online -> enqueue(computer)
+                Presence.Stranger -> notice = Notice.Forgotten(computer)
+                else -> notice = Notice.Offline(computer, computers.value.all.firstOrNull { presence[it.id] == Presence.Online })
             }
         }
     }
@@ -158,7 +155,7 @@ class GalleryModel(app: Application) : AndroidViewModel(app) {
 
     private fun enqueue(computer: Computer) {
         val marks = selection.marks
-        val chosen = shots.orEmpty().filter { it.id in marks }
+        val chosen = marks.keys.mapNotNull { library?.byId?.get(it) }.sortedBy(Shot::takenAt)
         pikin.outbox.add(chosen.map {
             Parcel(UUID.randomUUID().toString(), computer.id, it.uri, it.name, it.takenAt, it.isVideo, marks[it.id] == Mark.Light, chosen.size)
         })

@@ -11,14 +11,17 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import ru.kiviuly.pikin.Pikin
 import ru.kiviuly.pikin.R
+import java.io.IOException
 
 private const val JOB = 4780
 private const val CHANNEL = "pikin-send"
@@ -31,9 +34,14 @@ class SendJob : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         setNotification(params, JOB, notification(), JOB_END_NOTIFICATION_POLICY_REMOVE)
         work = scope.launch {
-            Pikin.of(this@SendJob).sender.run()
-            // Комп не нашёлся — не долбим его из фона: очередь цела, решает человек.
-            jobFinished(params, false)
+            try {
+                Pikin.of(this@SendJob).sender.run()
+            } catch (error: IOException) {
+                Log.e("Pikin", "очередь не записалась", error)
+            } finally {
+                // Комп не нашёлся — не долбим его из фона: очередь цела, решает человек.
+                if (isActive) jobFinished(params, false)
+            }
         }
         return true
     }
@@ -60,23 +68,24 @@ class SendJob : JobService() {
     }
 
     companion object {
-        /** Звать, пока приложение на экране: из фона такую работу начинать нельзя. */
-        fun start(context: Context) {
+        /** Из фона такую работу начинать нельзя, тогда ответ `false`: продолжим, когда галерею откроют. */
+        fun start(context: Context): Boolean {
             val jobs = context.getSystemService(JobScheduler::class.java)
             // Уже идёт: она сама заберёт новые посылки из очереди.
-            if (Pikin.of(context).sender.state.value is Sending.Flying) return
+            if (Pikin.of(context).sender.state.value is Sending.Flying) return true
             val network = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 // По умолчанию запрос строже, чем нужно: при части настроек сети работа не начнётся.
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
-            jobs.schedule(
+            val answer = jobs.schedule(
                 JobInfo.Builder(JOB, ComponentName(context, SendJob::class.java))
                     .setUserInitiated(true)
                     .setRequiredNetwork(network)
                     .setEstimatedNetworkBytes(0, JobInfo.NETWORK_BYTES_UNKNOWN.toLong())
                     .build(),
             )
+            return answer == JobScheduler.RESULT_SUCCESS
         }
     }
 }

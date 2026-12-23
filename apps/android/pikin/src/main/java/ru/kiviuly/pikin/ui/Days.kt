@@ -9,6 +9,14 @@ import java.util.Locale
 
 data class Day(val date: LocalDate, val title: String, val shots: List<Shot>)
 
+const val COLUMNS = 4
+
+/** Готовая к показу полка. [place] — вкладка и альбом, для которых она собрана. */
+class Shelf(val place: Pair<Tab, Long?>, val days: List<Day>) {
+    val ids = days.associate { day -> day.date to day.shots.map(Shot::id) }
+    val rows = GridMap(ids.values.toList(), COLUMNS)
+}
+
 private val RUSSIAN = Locale.forLanguageTag("ru")
 private val THIS_YEAR = DateTimeFormatter.ofPattern("d MMMM", RUSSIAN)
 private val OTHER_YEAR = DateTimeFormatter.ofPattern("d MMMM yyyy", RUSSIAN)

@@ -27,6 +27,10 @@ fun OfflineNotice(notice: Notice.Offline, onRetry: () -> Unit, onOther: (Compute
 )
 
 @Composable
+fun ForgottenNotice(computer: Computer, onScan: () -> Unit, onClose: () -> Unit) =
+    Ask("${computer.name} не узнал телефон", "Подключи его заново по коду с экрана.", Action("Снять код", onScan), Action("Не сейчас", onClose), onClose)
+
+@Composable
 fun PairingNotice(result: PairResult?, onScan: () -> Unit, onClose: () -> Unit) = when (result) {
     null -> AlertDialog(onClose, {}, title = { Title("Подключаюсь…") }, text = { CircularProgressIndicator(color = Look.Amber) })
     PairResult.Paired -> Ask("Комп подключён", "Выбирай фото и отправляй.", Action("Хорошо", onClose), null, onClose)

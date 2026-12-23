@@ -41,6 +41,11 @@ class SelectionTest {
         assertEquals(yesterday.toSet(), Selection().tap(1, Full).only(yesterday, Full).marks.keys)
     }
 
+    @Test fun `протяжка не перекрашивает выделенное раньше`() {
+        val after = Selection().tap(1, Full).paint(listOf(0, 1, 2), Light)
+        assertEquals(mapOf(1L to Full, 0L to Light, 2L to Light), after.marks)
+    }
+
     @Test fun `протяжка вбок берёт кусок ряда`() {
         assertEquals(listOf(1L, 2L, 3L), grid.range(1, 3))
         assertEquals(listOf(1L, 2L, 3L), grid.range(3, 1))

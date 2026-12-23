@@ -1,5 +1,6 @@
 package ru.kiviuly.pikin
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.Manifest.permission.READ_MEDIA_IMAGES
 import android.Manifest.permission.READ_MEDIA_VIDEO
 import android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
@@ -42,7 +43,7 @@ class GalleryActivity : ComponentActivity() {
         val before = access
         updateAccess()
         // Система больше не показывает окно: остаётся только страница настроек.
-        val muted = before == access && answer.keys.none(::shouldShowRequestPermissionRationale)
+        val muted = before == access && answer.keys.filter { it != POST_NOTIFICATIONS }.none(::shouldShowRequestPermissionRationale)
         if (access != Access.Full && muted) openSettings()
     }
 
@@ -90,11 +91,12 @@ class GalleryActivity : ComponentActivity() {
 
     private fun has(permission: String) = checkSelfPermission(permission) == PERMISSION_GRANTED
 
-    private fun askAccess() = permissions.launch(arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED))
+    // Уведомление о ходе отправки спрашиваем тут же: второго раза не будет, отказ ничему не мешает.
+    private fun askAccess() = permissions.launch(arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED, POST_NOTIFICATIONS))
 
     private fun openSettings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
 
     private fun scan() = scanner.launch(
-        ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведи на код на экране компа").setBeepEnabled(false).setOrientationLocked(false),
+        ScanOptions().setCaptureActivity(ScanActivity::class.java).setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведи на код на экране компа").setBeepEnabled(false).setOrientationLocked(false),
     )
 }

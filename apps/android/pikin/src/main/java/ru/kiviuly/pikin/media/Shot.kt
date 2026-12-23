@@ -19,7 +19,13 @@ data class Shot(
     val isVideo get() = durationMs != null
 }
 
+/** Память телефона целиком. [byId] избавляет от перебора тысяч снимков ради десятка выделенных. */
+class Library(val shots: List<Shot>) {
+    val byId = shots.associateBy(Shot::id)
+    val albums = shots.albums()
+}
+
 data class Album(val id: Long, val name: String, val cover: Shot, val count: Int)
 
-fun List<Shot>.albums(): List<Album> = groupBy(Shot::albumId)
+private fun List<Shot>.albums(): List<Album> = groupBy(Shot::albumId)
     .map { (id, shots) -> Album(id, shots.first().album, shots.first(), shots.size) }

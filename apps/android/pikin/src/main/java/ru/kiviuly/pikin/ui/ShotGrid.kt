@@ -36,7 +36,6 @@ import androidx.compose.ui.unit.sp
 import ru.kiviuly.pikin.media.Shot
 import java.time.LocalDate
 
-private const val COLUMNS = 4
 private const val DOUBLE_TAP_MS = 350L
 
 /** Всё, что палец может сделать с лентой. */
@@ -51,7 +50,7 @@ class GridActions(
 )
 
 @Composable
-fun ShotGrid(model: GalleryModel, days: List<Day>, padding: PaddingValues, actions: GridActions, state: LazyGridState = rememberLazyGridState()) {
+fun ShotGrid(model: GalleryModel, shelf: Shelf, padding: PaddingValues, actions: GridActions, state: LazyGridState = rememberLazyGridState()) {
     val selection = model.selection
     LazyVerticalGrid(
         columns = GridCells.Fixed(COLUMNS),
@@ -59,9 +58,9 @@ fun ShotGrid(model: GalleryModel, days: List<Day>, padding: PaddingValues, actio
         contentPadding = padding,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier.fillMaxSize().selectByTouch(state, days, actions),
+        modifier = Modifier.fillMaxSize().selectByTouch(state, shelf, actions),
     ) {
-        days.forEach { day ->
+        shelf.days.forEach { day ->
             item(key = day.date.toString(), span = { GridItemSpan(maxLineSpan) }, contentType = "day") {
                 Text(day.title, Modifier.padding(start = 18.dp, top = 14.dp, bottom = 8.dp), Look.Dim, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             }
@@ -79,22 +78,26 @@ fun ShotGrid(model: GalleryModel, days: List<Day>, padding: PaddingValues, actio
     }
 }
 
-private class Drag(val from: Long, val base: Selection)
+private class Drag(val from: Long, val base: Selection) {
+    /** Фото под пальцем. Пока оно то же, перекрашивать нечего. */
+    var under: Long? = null
+}
 
 /** Один обработчик на всю ленту: тап, двойной тап по дате и протяжка делят одно касание. */
 @Composable
-private fun Modifier.selectByTouch(state: LazyGridState, days: List<Day>, actions: GridActions): Modifier {
+private fun Modifier.selectByTouch(state: LazyGridState, shelf: Shelf, actions: GridActions): Modifier {
     val haptics = LocalHapticFeedback.current
-    val map by rememberUpdatedState(remember(days) { GridMap(days.map { day -> day.shots.map(Shot::id) }, COLUMNS) })
-    val dayIds by rememberUpdatedState(remember(days) { days.associate { it.date to it.shots.map(Shot::id) } })
+    val now by rememberUpdatedState(shelf)
     val act by rememberUpdatedState(actions)
     var drag by remember { mutableStateOf<Drag?>(null) }
     var finger by remember { mutableStateOf(Offset.Zero) }
 
     fun paint() {
-        val now = drag ?: return
+        val move = drag ?: return
         val under = state.keyAt(finger) as? Long ?: return
-        act.drag(now.base, map.range(now.from, under))
+        if (under == move.under) return
+        move.under = under
+        act.drag(move.base, now.rows.range(move.from, under))
     }
 
     // У края экрана лента едет сама, пока палец держат.
@@ -134,7 +137,7 @@ private fun Modifier.selectByTouch(state: LazyGridState, days: List<Day>, action
                     key is Long -> act.tap(key)
                     day != null && day == lastDay && released.uptimeMillis - lastDayAt < DOUBLE_TAP_MS -> {
                         lastDay = null
-                        act.toggleDay(dayIds[day].orEmpty())
+                        act.toggleDay(now.ids[day].orEmpty())
                     }
                     else -> { lastDay = day; lastDayAt = released.uptimeMillis }
                 }
@@ -142,7 +145,7 @@ private fun Modifier.selectByTouch(state: LazyGridState, days: List<Day>, action
             }
             when {
                 key is Long -> { drag = Drag(key, act.dragStart()); finger = down.position; paint() }
-                day != null -> act.onlyDay(dayIds[day].orEmpty())
+                day != null -> act.onlyDay(now.ids[day].orEmpty())
                 else -> return@awaitEachGesture
             }
             haptics.performHapticFeedback(HapticFeedbackType.LongPress)

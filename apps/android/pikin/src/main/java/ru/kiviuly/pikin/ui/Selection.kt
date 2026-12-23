@@ -17,7 +17,8 @@ data class Selection(val marks: Map<Long, Mark> = emptyMap()) {
 
     fun only(ids: List<Long>, brush: Mark) = Selection(ids.associateWith { brush })
 
-    fun paint(ids: List<Long>, brush: Mark) = Selection(marks + ids.associateWith { brush })
+    /** Протяжка тоже только добавляет: выделенное раньше уйдёт так, как его выделили. */
+    fun paint(ids: List<Long>, brush: Mark) = Selection(marks + ids.filter { it !in marks }.associateWith { brush })
 }
 
 /** Где какое фото стоит в сетке. Нужен протяжке, чтобы понимать ряды. */

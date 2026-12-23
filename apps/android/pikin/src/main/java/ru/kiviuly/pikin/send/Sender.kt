@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import ru.kiviuly.pikin.media.lightenPhoto
 import ru.kiviuly.pikin.media.lightenVideo
@@ -30,7 +31,8 @@ sealed interface Sending {
 
 enum class Reason { Silent, Stranger, DiskFull }
 
-private const val TRIES = 4
+// После обрыва комп до 10 секунд держит файл за старым подключением, меньше ждать нет смысла.
+private val PAUSES = longArrayOf(1000, 2000, 4000, 6000)
 private const val TAG = "Pikin"
 
 /** Разбирает очередь по одной посылке. Кто его запустил, экран или система, ему всё равно. */
@@ -39,7 +41,14 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
     val state = sending.asStateFlow()
 
     /** Возвращает `true`, когда очередь пуста, и `false`, когда нужен человек. */
-    suspend fun run(): Boolean {
+    suspend fun run(): Boolean = try {
+        work()
+    } finally {
+        // Система остановила работу на полпути: «в полёте» остаться нельзя, иначе новую не начнут.
+        sending.update { if (it is Sending.Flying) Sending.Idle else it }
+    }
+
+    private suspend fun work(): Boolean {
         var done = 0
         while (true) {
             val parcel = outbox.next()
@@ -51,23 +60,27 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
             }
             val computer = computers.state.value.all.firstOrNull { it.id == parcel.computerId }
             if (computer == null) {
-                outbox.remove(parcel.id)
+                finish(parcel)
                 continue
             }
             val total = done + outbox.state.value.size
             sending.value = Sending.Flying(done, total, 0f)
             when (deliver(parcel, computer) { sending.value = Sending.Flying(done, total, it) }) {
                 Outcome.Delivered -> done++
-                Outcome.Gone -> Unit
+                Outcome.Gone -> Log.w(TAG, "снимка больше нет: ${parcel.name}")
                 Outcome.Silent -> return stop(computer, Reason.Silent)
                 Outcome.Stranger -> return stop(computer, Reason.Stranger)
                 Outcome.DiskFull -> return stop(computer, Reason.DiskFull)
             }
-            outbox.remove(parcel.id)
-            parcel.workFile().delete()
-            // Копия из «Поделиться» своё отслужила. Снимки галереи сюда не попадают.
-            if (parcel.uri.scheme == "file") parcel.uri.path?.let { File(it).delete() }
+            finish(parcel)
         }
+    }
+
+    private fun finish(parcel: Parcel) {
+        outbox.remove(parcel.id)
+        parcel.workFile().delete()
+        // Копия из «Поделиться» своё отслужила. Снимки галереи сюда не попадают.
+        if (parcel.uri.scheme == "file") parcel.uri.path?.let { File(it).delete() }
     }
 
     fun seen() { sending.value = Sending.Idle }
@@ -80,57 +93,70 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
     private enum class Outcome { Delivered, Gone, Silent, Stranger, DiskFull }
 
     private suspend fun deliver(parcel: Parcel, computer: Computer, onShare: (Float) -> Unit): Outcome {
-        val cargo = try {
-            pack(parcel)
+        val link = PcLink(computer.cert, computer.token)
+        try {
+            val cargo = pack(parcel, onShare)
+            var failures = 0
+            var reached = 0L
+            while (failures < PAUSES.size) {
+                try {
+                    val found = link.reach(computers.current(computer).addresses)
+                    if (found != null) {
+                        computers.refresh(computer.id, found.name, found.addresses)
+                        val before = link.progress(found.address, parcel.id)
+                        if (before.done) return Outcome.Delivered
+                        // Продвинулись с прошлого раза — значит, связь живая, счёт неудач заново.
+                        if (before.received > reached) failures = 0
+                        reached = before.received
+                        val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize)
+                        val after = withContext(Dispatchers.IO) { cargo.open() }.use { input ->
+                            withContext(Dispatchers.IO) { input.skipNBytes(before.received) }
+                            link.send(found.address, parcel.id, label, before.received, input) { onShare(it.toFloat() / cargo.size) }
+                        }
+                        if (after.done) return Outcome.Delivered
+                    }
+                } catch (error: FileNotFoundException) {
+                    throw error
+                } catch (error: PcRefused) {
+                    Log.w(TAG, "посылка ${parcel.id}", error)
+                    if (error.status == 401) return Outcome.Stranger
+                    if (error.status == 507) return Outcome.DiskFull
+                } catch (error: IOException) {
+                    Log.w(TAG, "посылка ${parcel.id}, неудача ${failures + 1}", error)
+                }
+                delay(PAUSES[failures++])
+            }
+            return Outcome.Silent
         } catch (error: FileNotFoundException) {
             // Снимок удалили, пока он ждал очереди.
             return Outcome.Gone
         } catch (error: SecurityException) {
             return Outcome.Gone
         }
-        val link = PcLink(computer.cert, computer.token)
-        repeat(TRIES) { attempt ->
-            if (attempt > 0) delay(1000L * attempt)
-            try {
-                val found = link.reach(computers.current(computer).addresses) ?: return@repeat
-                computers.refresh(computer.id, found.name, found.addresses)
-                val before = link.progress(found.address, parcel.id)
-                if (before.done) return Outcome.Delivered
-                val label = Label(cargo.name, cargo.size, parcel.takenAt, parcel.batchSize)
-                val after = withContext(Dispatchers.IO) { cargo.open().apply { skipNBytes(before.received) } }.use { input ->
-                    link.send(found.address, parcel.id, label, before.received, input) { onShare(it.toFloat() / cargo.size) }
-                }
-                if (after.done) return Outcome.Delivered
-            } catch (error: PcRefused) {
-                Log.w(TAG, "посылка ${parcel.id}", error)
-                if (error.status == 401) return Outcome.Stranger
-                if (error.status == 507) return Outcome.DiskFull
-            } catch (error: IOException) {
-                Log.w(TAG, "посылка ${parcel.id}, попытка ${attempt + 1}", error)
-            }
-        }
-        return Outcome.Silent
     }
 
     private fun Computers.current(computer: Computer) = state.value.all.firstOrNull { it.id == computer.id } ?: computer
 
     private class Cargo(val name: String, val size: Long, val open: () -> java.io.InputStream)
 
-    private suspend fun pack(parcel: Parcel): Cargo {
+    private suspend fun pack(parcel: Parcel, onShare: (Float) -> Unit): Cargo {
         val original = original(parcel)
         if (!parcel.light) return original
         val light = parcel.workFile()
-        val ready = light.exists() || squeeze(parcel, light)
+        if (!light.exists() && !squeeze(parcel, light, onShare)) {
+            // Пустой файл — пометка «шлём оригинал». Передумать нельзя: половина уже могла улететь.
+            light.createNewFile()
+        }
         // Мелкое фото после сжатия бывает тяжелее, тогда честнее отдать оригинал.
-        if (!ready || light.length() >= original.size) return original
+        if (light.length() == 0L || light.length() >= original.size) return original
         val name = "${parcel.name.substringBeforeLast('.')}.${if (parcel.isVideo) "mp4" else "jpg"}"
         return Cargo(name, light.length(), light::inputStream)
     }
 
-    private suspend fun squeeze(parcel: Parcel, into: File): Boolean {
+    private suspend fun squeeze(parcel: Parcel, into: File, onShare: (Float) -> Unit): Boolean {
         val draft = File("${into.path}.tmp")
         return try {
-            if (parcel.isVideo) context.lightenVideo(parcel.uri, draft) else context.lightenPhoto(parcel.uri, draft)
+            if (parcel.isVideo) context.lightenVideo(parcel.uri, draft, onShare) else context.lightenPhoto(parcel.uri, draft)
             draft.renameTo(into)
         } catch (stop: CancellationException) {
             throw stop
@@ -148,5 +174,6 @@ class Sender(private val context: Context, private val outbox: Outbox, private v
         Cargo(parcel.name, size) { context.contentResolver.openInputStream(parcel.uri) ?: throw FileNotFoundException() }
     }
 
-    private fun Parcel.workFile() = File(File(context.cacheDir, "pikin").apply { mkdirs() }, id)
+    // Не в кеше: Android чистит его сам, а пересжатый файл не совпал бы с уже отправленной половиной.
+    private fun Parcel.workFile() = File(File(context.filesDir, "light").apply { mkdirs() }, id)
 }

@@ -35,8 +35,7 @@ class ShareActivity : ComponentActivity() {
                 tell("Не получилось прочитать")
             } else {
                 pikin.outbox.add(parcels)
-                SendJob.start(this@ShareActivity)
-                tell("Летит на ${computer.name}")
+                tell(if (SendJob.start(this@ShareActivity)) "Летит на ${computer.name}" else "Открой Pikin, и отправка начнётся")
             }
             finish()
         }
@@ -48,10 +47,10 @@ class ShareActivity : ComponentActivity() {
         else -> emptyList()
     }
 
-    // Чужое приложение даёт читать файл, только пока открыт этот экран. Отсюда копия.
+    // Чужое приложение даёт читать файл, только пока открыт этот экран. Отсюда копия, и не в кеше: его чистят.
     private fun copy(uri: Uri, computerId: String, count: Int): Parcel? = runCatching {
         val id = UUID.randomUUID().toString()
-        val file = File(File(cacheDir, "pikin-shared").apply { mkdirs() }, id)
+        val file = File(File(filesDir, "shared").apply { mkdirs() }, id)
         contentResolver.openInputStream(uri)!!.use { input -> file.outputStream().use(input::copyTo) }
         val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
             ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "photo.jpg"

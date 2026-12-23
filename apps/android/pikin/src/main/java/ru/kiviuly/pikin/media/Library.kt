@@ -24,14 +24,14 @@ private val COLUMNS = arrayOf(
 )
 
 /** Все снимки, свежие сверху. Новый снимок или удаление обновляют список сами. */
-fun Context.watchLibrary(): Flow<List<Shot>> = callbackFlow {
+fun Context.watchLibrary(): Flow<Library> = callbackFlow {
     val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) { trySend(Unit) }
     }
     contentResolver.registerContentObserver(FILES, true, observer)
     trySend(Unit)
     awaitClose { contentResolver.unregisterContentObserver(observer) }
-}.conflate().map { readLibrary() }.flowOn(Dispatchers.IO)
+}.conflate().map { Library(readLibrary()) }.flowOn(Dispatchers.IO)
 
 private fun Context.readLibrary(): List<Shot> {
     val kinds = "${FileColumns.MEDIA_TYPE} IN (${FileColumns.MEDIA_TYPE_IMAGE}, ${FileColumns.MEDIA_TYPE_VIDEO})"
