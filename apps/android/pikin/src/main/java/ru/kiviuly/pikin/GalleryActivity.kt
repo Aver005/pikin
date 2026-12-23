@@ -1,0 +1,100 @@
+package ru.kiviuly.pikin
+
+import android.Manifest.permission.READ_MEDIA_IMAGES
+import android.Manifest.permission.READ_MEDIA_VIDEO
+import android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+import android.content.Intent
+import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.launch
+import ru.kiviuly.pikin.ui.AccessScreen
+import ru.kiviuly.pikin.ui.GalleryModel
+import ru.kiviuly.pikin.ui.GalleryScreen
+import ru.kiviuly.pikin.ui.PikinTheme
+
+private enum class Access { None, Partial, Full }
+
+/** Галерея. Открывается сама по себе и не ждёт приложение, внутри которого живёт. */
+class GalleryActivity : ComponentActivity() {
+    private val model by viewModels<GalleryModel>()
+    private var access by mutableStateOf(Access.None)
+    private var partialIsFine by mutableStateOf(false)
+
+    private val scanner = registerForActivityResult(ScanContract()) { result -> result.contents?.let(model::pair) }
+    private val permissions = registerForActivityResult(RequestMultiplePermissions()) { answer ->
+        val before = access
+        updateAccess()
+        // Система больше не показывает окно: остаётся только страница настроек.
+        val muted = before == access && answer.keys.none(::shouldShowRequestPermissionRationale)
+        if (access != Access.Full && muted) openSettings()
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        if (state == null) handle(intent)
+        lifecycleScope.launch { repeatOnLifecycle(Lifecycle.State.RESUMED) { model.watchPresence() } }
+        setContent {
+            PikinTheme {
+                if (access == Access.Full || access == Access.Partial && partialIsFine) {
+                    GalleryScreen(model, ::scan)
+                } else {
+                    AccessScreen(access == Access.Partial, ::askAccess) { partialIsFine = true }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handle(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateAccess()
+        model.resumeQueue()
+    }
+
+    private fun handle(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(model::pair)
+    }
+
+    private fun updateAccess() {
+        val now = when {
+            has(READ_MEDIA_IMAGES) && has(READ_MEDIA_VIDEO) -> Access.Full
+            has(READ_MEDIA_VISUAL_USER_SELECTED) -> Access.Partial
+            else -> Access.None
+        }
+        // Выбор отдельных фото меняют и в настройках, поэтому частичный доступ перечитываем всегда.
+        if (now != Access.None && (now != access || now == Access.Partial)) model.watch()
+        access = now
+    }
+
+    private fun has(permission: String) = checkSelfPermission(permission) == PERMISSION_GRANTED
+
+    private fun askAccess() = permissions.launch(arrayOf(READ_MEDIA_IMAGES, READ_MEDIA_VIDEO, READ_MEDIA_VISUAL_USER_SELECTED))
+
+    private fun openSettings() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+
+    private fun scan() = scanner.launch(
+        ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt("Наведи на код на экране компа").setBeepEnabled(false).setOrientationLocked(false),
+    )
+}

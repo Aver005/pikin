@@ -1,0 +1,8 @@
+<resources>
+    <color name="pikin_ground">#0E0C12</color>
+    <style name="Pikin" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/pikin_ground</item>
+    </style>
+    <!-- «Поделиться» не показывает своего экрана: принял и исчез. -->
+    <style name="Pikin.Share" parent="@android:style/Theme.Translucent.NoTitleBar" />
+</resources>

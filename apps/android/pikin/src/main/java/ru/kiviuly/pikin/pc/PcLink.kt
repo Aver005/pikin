@@ -1,0 +1,139 @@
+package ru.kiviuly.pikin.pc
+
+import android.annotation.SuppressLint
+import android.util.Base64
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.io.InputStream
+import java.net.URL
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+/** Комп ответил отказом. [code] — причина из его ответа, например `old_code`. */
+class PcRefused(val status: Int, val code: String) : IOException("комп отказал: $status $code")
+
+data class Progress(val received: Long, val done: Boolean)
+
+data class Label(val name: String, val size: Long, val takenAt: Long, val batchSize: Int)
+
+private const val CONNECT_MS = 2500
+private const val READ_MS = 20_000
+private const val BLOCK = 128 * 1024
+
+/** Разговор с одним компом. Адресов у него несколько, рабочий находим сами. */
+class PcLink(cert: String, private val token: String? = null) {
+    private val sockets = SSLContext.getInstance("TLS")
+        .apply { init(null, arrayOf(OnlyThisCertificate(cert)), SecureRandom()) }
+        .socketFactory
+
+    /** Стучимся по всем адресам сразу и берём первый ответивший. `null` — комп не нашли. */
+    suspend fun reach(addresses: List<String>): Found? {
+        val answers = Channel<Found?>(addresses.size)
+        addresses.forEach { address ->
+            background.launch { answers.trySend(runCatching { hello(address) }.getOrNull()) }
+        }
+        repeat(addresses.size) { answers.receive()?.let { return it } }
+        return null
+    }
+
+    suspend fun pair(address: String, code: String, phoneId: String, phoneName: String): JSONObject {
+        val body = JSONObject().put("code", code).put("phoneId", phoneId).put("phoneName", phoneName).toString().toByteArray()
+        return onIo {
+            open(address, "/v1/pair").run {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setFixedLengthStreamingMode(body.size)
+                outputStream.use { it.write(body) }
+                answer()
+            }
+        }
+    }
+
+    suspend fun progress(address: String, id: String): Progress = onIo { open(address, "/v1/files/$id").answer().toProgress() }
+
+    /** Шлёт файл с байта [from]. [input] уже перемотан, [onSent] получает общий счёт. */
+    suspend fun send(address: String, id: String, label: Label, from: Long, input: InputStream, onSent: (Long) -> Unit): Progress = onIo {
+        open(address, "/v1/files/$id?offset=$from").run {
+            requestMethod = "PUT"
+            doOutput = true
+            setRequestProperty("X-File", label.encode())
+            setFixedLengthStreamingMode(label.size - from)
+            outputStream.use { out ->
+                val block = ByteArray(BLOCK)
+                var sent = from
+                while (true) {
+                    val read = input.read(block)
+                    if (read < 0) break
+                    out.write(block, 0, read)
+                    sent += read
+                    onSent(sent)
+                }
+            }
+            answer().toProgress()
+        }
+    }
+
+    private fun hello(address: String): Found {
+        val json = open(address, "/v1/hello").apply { readTimeout = CONNECT_MS }.answer()
+        return Found(address, json.getString("name"), json.getJSONArray("addresses").strings())
+    }
+
+    private fun open(address: String, path: String) = (URL("https://$address$path").openConnection() as HttpsURLConnection).apply {
+        sslSocketFactory = sockets
+        // Имя в сертификате не важно: сам сертификат уже сверен по отпечатку.
+        setHostnameVerifier { _, _ -> true }
+        connectTimeout = CONNECT_MS
+        readTimeout = READ_MS
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+    }
+
+    private fun HttpsURLConnection.answer(): JSONObject {
+        val status = responseCode
+        val text = (if (status < 400) inputStream else errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
+        val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
+        if (status != 200) throw PcRefused(status, json.optString("error"))
+        return json
+    }
+
+    private fun JSONObject.toProgress() = Progress(getLong("received"), getBoolean("done"))
+
+    private fun Label.encode() = JSONObject()
+        .put("name", name).put("size", size).put("takenAt", takenAt).put("batchSize", batchSize)
+        .toString().toByteArray().base64()
+
+    private suspend fun <T> onIo(work: () -> T): T = withContext(Dispatchers.IO) { work() }
+
+    data class Found(val address: String, val name: String, val addresses: List<String>)
+
+    private companion object {
+        // Отдельно от вызвавшего: молчащие адреса дотикают сами и никого не держат.
+        val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}
+
+/** Доверяет единственному сертификату, отпечаток которого телефон снял с экрана компа. */
+@SuppressLint("CustomX509TrustManager")
+private class OnlyThisCertificate(private val expected: String) : X509TrustManager {
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
+        val actual = MessageDigest.getInstance("SHA-256").digest(chain.first().encoded).base64()
+        if (actual != expected) throw CertificateException("сертификат не от этого компа")
+    }
+
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = throw CertificateException("телефон не принимает входящие")
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+}
+
+private fun ByteArray.base64() = Base64.encodeToString(this, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
