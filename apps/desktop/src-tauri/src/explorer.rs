@@ -4,23 +4,35 @@ use std::{
     fs, io,
     os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::Duration,
 };
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND},
+        Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC,
                 IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
             },
             Ole::{CF_UNICODETEXT, DROPEFFECT_COPY},
+            Threading::GetCurrentThreadId,
         },
+        UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON},
         UI::Shell::{
             BHID_DataObject, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI,
             FOF_SILENT, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog,
             IShellItem, SHCreateDataObject, SHCreateItemFromParsingName, SHDoDragDrop,
             SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
+        },
+        UI::WindowsAndMessaging::{
+            GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, PostMessageW,
+            SetForegroundWindow, WM_KEYDOWN,
         },
     },
     core::{HSTRING, PCWSTR, w},
@@ -30,6 +42,10 @@ use crate::{
     board::{Item, Kind},
     pictures::{Com, global, wide_text},
 };
+
+const RESCUE_STEP: Duration = Duration::from_millis(50);
+/// Полсекунды: обычному броску хватает нескольких миллисекунд.
+const RESCUE_AFTER: u32 = 10;
 
 /// `None` — человек закрыл окно, ничего не выбрав.
 pub fn pick_folder(owner: isize, start: &Path) -> io::Result<Option<PathBuf>> {
@@ -65,10 +81,57 @@ pub fn drag(owner: HWND, item: &Item) -> io::Result<()> {
             let file: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(&*item.path), None)?;
             file.BindToHandler(None, &BHID_DataObject)?
         };
+        // Мышь за пределами окна Windows отдаёт только активному, а доска фокус не берёт.
+        let before = GetForegroundWindow();
+        let _ = SetForegroundWindow(owner);
+        let _rescue = Rescue::start();
         // Только копия: перенос увёл бы файл из папки и с доски.
-        SHDoDragDrop(Some(owner), &load, None, DROPEFFECT_COPY)?;
+        let done = SHDoDragDrop(Some(owner), &load, None, DROPEFFECT_COPY);
+        let _ = SetForegroundWindow(before);
+        done?;
     }
     Ok(())
+}
+
+/// Страховка: кнопку отпустили, а перетаскивание этого не заметило. Без неё встал бы весь Pikin.
+struct Rescue(Arc<AtomicBool>);
+
+impl Rescue {
+    fn start() -> Self {
+        let over = Arc::new(AtomicBool::new(false));
+        let (watched, thread) = (over.clone(), unsafe { GetCurrentThreadId() });
+        thread::spawn(move || {
+            let mut released = 0;
+            while !watched.load(Ordering::Relaxed) {
+                thread::sleep(RESCUE_STEP);
+                let held = unsafe { GetAsyncKeyState(VK_LBUTTON.0.into()) } < 0;
+                released = if held { 0 } else { released + 1 };
+                if released > RESCUE_AFTER {
+                    unsafe { press_escape(thread) };
+                }
+            }
+        });
+        Self(over)
+    }
+}
+
+impl Drop for Rescue {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+unsafe fn press_escape(thread: u32) {
+    let mut about = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetGUIThreadInfo(thread, &mut about).is_ok() && !about.hwndCapture.is_invalid() {
+            let escape = WPARAM(VK_ESCAPE.0.into());
+            let _ = PostMessageW(Some(about.hwndCapture), WM_KEYDOWN, escape, LPARAM(0));
+        }
+    }
 }
 
 // Заметку бросаем словами, иначе чат прикрепил бы её файлом.

@@ -15,7 +15,7 @@ export function BoardPage() {
     <main
       data-solid={solid}
       data-peek={peeking}
-      className="group/board relative h-full rounded-2xl border border-ink/15 transition-colors duration-400 data-[peek=true]:border-amber data-[solid=true]:bg-ground data-[solid=true]:not-data-[peek=true]:border-transparent"
+      className="group/board @container relative h-full rounded-2xl border border-ink/15 transition-colors duration-400 data-[peek=true]:border-amber data-[solid=true]:bg-ground data-[solid=true]:not-data-[peek=true]:border-transparent"
     >
       {solid && shown.length === 0 && (
         <p
@@ -28,7 +28,7 @@ export function BoardPage() {
       {shown.length > 0 && (
         <ul
           key={current.id}
-          className="grid h-full grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(96px,1fr))] content-start gap-2 overflow-y-auto rounded-2xl p-2.5 pb-14 [scrollbar-width:none]"
+          className="grid h-full grid-flow-row-dense grid-cols-[repeat(auto-fill,minmax(clamp(96px,28cqi,168px),1fr))] content-start gap-2 overflow-y-auto rounded-2xl p-2.5 pb-14 [scrollbar-width:none]"
         >
           {shown.map((item) => (
             <BoardCell
