@@ -151,9 +151,14 @@ test("телефон будим один раз на пачку, мёртвый 
 });
 
 test("разорвали связку — не осталось ничего", async () => {
+  const events = await call("GET", "/events", "pc-token");
+  const reader = events.body!.getReader();
+  await reader.read();
   await put("phone-token", "parcel-09", "hi");
   expect((await call("DELETE", "", "phone-token")).status).toBe(403);
   await call("DELETE", "", "pc-token");
+  await reader.read();
+  expect((await reader.read()).done).toBe(true);
   expect((await call("GET", "/inbox", "pc-token")).status).toBe(401);
   expect(existsSync(join(dir, "parcels", LINK))).toBe(false);
 });

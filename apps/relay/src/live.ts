@@ -36,10 +36,28 @@ export class Live {
         this.channels.set(key, open.add(controller));
         // Сразу при входе: пока связи не было, могло что-то накопиться.
         controller.enqueue(text.encode("event: inbox\ndata: {}\n\n"));
-        heartbeat = setInterval(() => this.send(party, ": тук\n\n"), HEARTBEAT_MS);
+        heartbeat = setInterval(() => {
+          if (this.channels.get(key)?.has(controller)) this.send(party, ": тук\n\n");
+          else clearInterval(heartbeat);
+        }, HEARTBEAT_MS);
       },
       cancel: close,
     });
+  }
+
+  /** Связку разорвали: слушать больше нечего. */
+  close(link: string) {
+    for (const side of ["pc", "phone"] as const) {
+      const key = keyOf({ link, side });
+      for (const channel of this.channels.get(key) ?? []) {
+        try {
+          channel.close();
+        } catch {
+          // Уже закрыт с той стороны.
+        }
+      }
+      this.channels.delete(key);
+    }
   }
 
   private send(party: Party, message: string) {

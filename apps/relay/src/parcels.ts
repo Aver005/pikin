@@ -57,10 +57,7 @@ export class Parcels {
     about: { size: number; meta: string; offset: number },
     body: ReadableStream<Uint8Array> | null,
   ) {
-    const lock = `${link}/${id}`;
-    if (this.busy.has(lock)) throw new Fault(409, "busy");
-    this.busy.add(lock);
-    try {
+    return this.alone(link, id, async () => {
       const row = this.find(link, id) ?? this.begin(link, id, peerOf(side), about);
       if (row.recipient === side) throw new Fault(409, "not_yours");
       if (row.size !== about.size) throw new Fault(400, "wrong_size");
@@ -68,6 +65,16 @@ export class Parcels {
         throw new Fault(409, "wrong_offset", { received: row.received });
       const received = await this.write(row, body);
       return { received, done: received === row.size };
+    });
+  }
+
+  /** Одну посылку трогает кто-то один: иначе удаление стёрло бы файл, который уже пишут заново. */
+  private async alone<T>(link: string, id: string, work: () => Promise<T>): Promise<T> {
+    const lock = `${link}/${id}`;
+    if (this.busy.has(lock)) throw new Fault(409, "busy");
+    this.busy.add(lock);
+    try {
+      return await work();
     } finally {
       this.busy.delete(lock);
     }
@@ -81,9 +88,11 @@ export class Parcels {
   }
 
   /** Забрать может адресат, передумать — отправитель. Поэтому сторону не проверяем. */
-  async remove({ link }: Party, id: string) {
-    this.db.run("DELETE FROM parcel WHERE link = ? AND id = ?", [link, id]);
-    await rm(this.path(link, id), { force: true });
+  async remove({ link }: Pick<Party, "link">, id: string) {
+    await this.alone(link, id, async () => {
+      this.db.run("DELETE FROM parcel WHERE link = ? AND id = ?", [link, id]);
+      await rm(this.path(link, id), { force: true });
+    });
   }
 
   async removeLink(link: string) {
@@ -99,7 +108,7 @@ export class Parcels {
       )
       .all(now - keepMs, now - DAY_MS);
     for (const { link, id } of old) {
-      if (!this.busy.has(`${link}/${id}`)) await this.remove({ link, side: "pc" }, id);
+      if (!this.busy.has(`${link}/${id}`)) await this.remove({ link }, id);
     }
     return old.length;
   }
@@ -132,8 +141,12 @@ export class Parcels {
     try {
       for await (const chunk of body ?? []) {
         if (received + chunk.length > row.size) throw new Fault(400, "wrong_size");
-        await file.write(chunk, 0, chunk.length, received);
-        received += chunk.length;
+        // Диск может принять не всё сразу. Счёт ведём по записанному, иначе в файле останется дыра.
+        for (let at = 0; at < chunk.length;) {
+          const { bytesWritten } = await file.write(chunk, at, chunk.length - at, received);
+          at += bytesWritten;
+          received += bytesWritten;
+        }
       }
     } finally {
       // Счёт в базе обновляем и после обрыва: с этого места отправитель продолжит.

@@ -88,6 +88,7 @@ export function createServer(config: Config, push: Push | null) {
         DELETE: inside(async (_, { link, side }) => {
           if (side !== "pc") throw new Fault(403, "pc_only");
           links.remove(link);
+          live.close(link);
           await parcels.removeLink(link);
           return Response.json({ ok: true });
         }),
