@@ -54,7 +54,7 @@ class Receiver(private val context: Context, private val computers: Computers) {
         if (found.waiting == 0) return emptyList()
         return link.outbox(found.address).mapNotNull { delivery ->
             take(delivery) { from, save -> link.download(found.address, delivery.id, from, save) }
-                .also { link.thank(found.address, delivery.id) }
+                .also { quietly { link.thank(found.address, delivery.id) } }
         }
     }
 
@@ -71,9 +71,12 @@ class Receiver(private val context: Context, private val computers: Computers) {
             }
             take(delivery.copy(id = parcel.id)) { from, save ->
                 relay.download(parcel.id, from / CHUNK * SEALED_CHUNK) { sealed -> save(seal.opening(delivery.size, from, sealed)) }
-            }.also { relay.remove(parcel.id) }
+            }.also { quietly { relay.remove(parcel.id) } }
         }
     }
+
+    /** Файл уже у нас. Не дошло «спасибо» — скажем в следующий раз, а человеку сообщить надо сейчас. */
+    private suspend fun quietly(say: suspend () -> Unit) = try { say() } catch (error: IOException) { Log.w(TAG, "не поблагодарили", error); Unit }
 
     /** `null` — этот файл уже приходил: ответ «спасибо» тогда потерялся по дороге. */
     private suspend fun take(delivery: Delivery, download: suspend (Long, (InputStream) -> Unit) -> Unit): Arrival? {
