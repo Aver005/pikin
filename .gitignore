@@ -1,0 +1,9 @@
+node_modules/
+dist/
+target/
+gen/schemas/
+*.log
+.env
+
+# Пробы и замеры
+probe/
