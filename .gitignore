@@ -10,3 +10,6 @@ probe/
 
 # Ключи Firebase и сервера
 secrets/
+
+# Картинки README рисует Python
+__pycache__/
