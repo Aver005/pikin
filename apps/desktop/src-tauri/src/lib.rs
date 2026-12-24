@@ -9,6 +9,7 @@ mod hotkey;
 mod identity;
 mod incoming;
 mod json_file;
+mod landing;
 mod ledger;
 mod outgoing;
 mod pairing;

@@ -24,7 +24,7 @@ pub fn pin(window: HWND) {
 }
 
 // Ярлыки живут в Progman или в одном из WorkerW, зависит от версии Windows и обоев.
-fn desktop() -> Option<HWND> {
+pub fn desktop() -> Option<HWND> {
     unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
         let icons = unsafe { FindWindowExW(Some(window), None, w!("SHELLDLL_DefView"), None) };
         if icons.is_err() {

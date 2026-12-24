@@ -14,13 +14,13 @@ use std::{
 
 use windows::{
     Win32::{
-        Foundation::{ERROR_CANCELLED, HWND, LPARAM, WPARAM},
+        Foundation::{ERROR_CANCELLED, HWND, LPARAM, POINT, WPARAM},
         System::{
             Com::{
                 CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC,
                 IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL,
             },
-            Ole::{CF_UNICODETEXT, DROPEFFECT_COPY},
+            Ole::{CF_UNICODETEXT, DROPEFFECT_COPY, DROPEFFECT_NONE},
             Threading::GetCurrentThreadId,
         },
         UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON},
@@ -31,7 +31,7 @@ use windows::{
             SHFILEOPSTRUCTW, SHFileOperationW, SIGDN_FILESYSPATH,
         },
         UI::WindowsAndMessaging::{
-            GUITHREADINFO, GetForegroundWindow, GetGUIThreadInfo, PostMessageW,
+            GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, PostMessageW,
             SetForegroundWindow, WM_KEYDOWN,
         },
     },
@@ -40,6 +40,7 @@ use windows::{
 
 use crate::{
     board::{Item, Kind},
+    landing::Landing,
     pictures::{Com, global, wide_text},
 };
 
@@ -84,11 +85,21 @@ pub fn drag(owner: HWND, item: &Item) -> io::Result<()> {
         // Мышь за пределами окна Windows отдаёт только активному, а доска фокус не берёт.
         let before = GetForegroundWindow();
         let _ = SetForegroundWindow(owner);
+        let landing = Landing::watch(&item.path);
         let _rescue = Rescue::start();
         // Только копия: перенос увёл бы файл из папки и с доски.
         let done = SHDoDragDrop(Some(owner), &load, None, DROPEFFECT_COPY);
+        let mut at = POINT::default();
+        let seen = GetCursorPos(&mut at);
         let _ = SetForegroundWindow(before);
-        done?;
+        // Без этого бросок всё равно удался, просто значок ляжет где решит Windows.
+        if done? != DROPEFFECT_NONE
+            && item.kind != Kind::Note
+            && seen.is_ok()
+            && let Ok(landing) = landing
+        {
+            landing.settle(at);
+        }
     }
     Ok(())
 }
